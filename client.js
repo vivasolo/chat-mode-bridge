@@ -90,8 +90,12 @@ window.__ModuleLoader__.load({
       diag('react', { ok: false, error: String(err && err.message || err) })
     }
 
-    function ImportButton() {
+    /** 导入成功后预填的引导语：短、可撤销、可直接改，不替用户发送。 */
+    const PREFILL = '继续'
+
+    function ImportButton(props) {
       const h = React.createElement
+      const inputActions = props && props.inputActions
       const [status, setStatus] = React.useState({ text: '', detail: '导入网页对话 ZIP', error: false })
       const [busy, setBusy] = React.useState(false)
       const fileRef = React.useRef(null)
@@ -105,9 +109,21 @@ window.__ModuleLoader__.load({
           diag('import-result', { ok: !!data.ok, messages: data.messages || 0, error: data.error || null })
           setBusy(false)
           if (data.ok) {
+            // 官方 inputActions：captureInsertion 带 draftRev，insertText 是 CAS，
+            // 导入期间用户已开始编辑时会自动拒绝，绝不覆盖草稿。没有 submit 调用。
+            let prefilled = false
+            try {
+              if (inputActions && typeof inputActions.insertText === 'function'
+                && typeof inputActions.captureInsertion === 'function') {
+                const span = inputActions.captureInsertion()
+                prefilled = inputActions.insertText(PREFILL, span) === true
+              }
+            } catch { /* 预填失败不影响导入结果 */ }
+            diag('prefill', { ok: prefilled })
             setStatus({
               text: '✓' + (data.messages || 0),
-              detail: '已导入 ' + (data.sessions || 0) + ' 个会话 / ' + (data.messages || 0) + ' 条消息',
+              detail: '已导入 ' + (data.sessions || 0) + ' 个会话 / ' + (data.messages || 0) + ' 条消息'
+                + (prefilled ? ' · 已预填「继续」，发送后下一轮生效' : ' · 发送后下一轮生效'),
               error: false,
             })
           } else {

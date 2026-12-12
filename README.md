@@ -2,7 +2,9 @@
 
 把 chat-demo 的**数据内核**变成 DSH 的后台常驻层，通过工作模式切换在「聊天（网页记忆）」与原生工作模式之间切换。网页 UI 套壳不显示，数据层原样保留。
 
-> **当前状态（v0.1.13，2026-12-13 00:15 修订）**：`npm test` **58/58 通过**。v0.1.13 订正导入按钮的**契约误判**：本插件通过 `package.json` 的 `dsh.client` + `exports["./client"]` 分发，走的是**静态 client 模块**路径（`window.__ModuleLoader__.load({ id, factory(require) })`，官方 fixture `apps/web/tests/fixtures/plugins/fixture-input-extension/client.js` 即 `factory(require)` → `require('react')` → `{ inject: ['slots'], apply(ctx) }`）；`cordis-client-runner/src/client/evaluator.ts` 的闭包沙箱（禁 `require`/`fetch`、React 由闭包注入）只适用于 **agent 现场 define 的动态插件**，与本插件无关。v0.1.11 输在 `inject: []`；v0.1.12 误按动态闭包写成裸 `React`，静态 realm 没有该变量，`apply` 首行抛错被自身 catch 吞掉，图标仍不显示（真机 `service-ready` 已是 0.1.12，说明版本没问题）。v0.1.13 回到官方契约，并新增 **client 侧落盘诊断**：`factory` / `react` / `apply` / `slot-registered` / `slot-error` / `render` / `upload-*` / `import-result` 经 `/webchat/api/client-diag` 写进 `diagnostic.log`（fetch 不可用时退回 iframe 通道），真机一眼能看到断在哪一步。上传仍走隐藏 bridge iframe 代理 `postMessage`，按钮仍在**左下角** `conversation.input.left`（list 槽，专用 id）。v0.1.10 给 `inject` 诊断补 `source` 字段；真机已确认当前走 `disk`（磁盘兜底）。v0.1.9 加 `scripts/import-zip.mjs` 命令行导入。**P1-5 已于 12-12 真机证伪：两轮 `existingSnapshots` 均为 0、`messages-after` 各只有一条 `chat-bridge-history`——重复注入不成立**（此前「待取证」结论已订正，保留下文原文作沿革）。
+> **当前状态（v0.1.14，2026-12-13 00:28 修订）**：`npm test` **59/59 通过**。v0.1.13 的**真机全链路已验证**：`diagnostic.log` 的 `client-diag` 完整序列 `factory → react(ok:true) → apply(hasSlots/hasReact:true) → slot-registered → render → upload-start → upload-sent → import-result(ok:true, messages:264)`；用户导入真实 ZIP（805 KB / 264 条消息），落盘到 `<DSH_HOME>/chat-mode-bridge/history/sessions/40e3ec95-....jsonl`（1.14 MB）且 `active.json` 指向它。v0.1.14 按用户裁定补**导入成功后预填引导语**：用槽的官方 `inputActions.captureInsertion()` + `insertText('继续', span)` 往输入框插一句可撤销的短文本，按钮提示改为「已导入 … · 已预填「继续」，发送后下一轮生效」；`insertText` 带 `draftRev` CAS，用户若在导入期间开始打字会自动拒绝，不覆盖草稿，**不调用 `submit()`**（官方 `InputActions` 其实提供了 `submit()`，但用户明确选择只预填不自动发送）。新增 `prefill` 诊断行。行为边界不变：导入的是**回传上下文（记忆）**，不是 DSH 会话消息，界面不会出现历史气泡，也不自动新建/打开会话。
+>
+> 前一版状态（v0.1.13，2026-12-13 00:15）：`npm test` **58/58 通过**。v0.1.13 订正导入按钮的**契约误判**：本插件通过 `package.json` 的 `dsh.client` + `exports["./client"]` 分发，走的是**静态 client 模块**路径（`window.__ModuleLoader__.load({ id, factory(require) })`，官方 fixture `apps/web/tests/fixtures/plugins/fixture-input-extension/client.js` 即 `factory(require)` → `require('react')` → `{ inject: ['slots'], apply(ctx) }`）；`cordis-client-runner/src/client/evaluator.ts` 的闭包沙箱（禁 `require`/`fetch`、React 由闭包注入）只适用于 **agent 现场 define 的动态插件**，与本插件无关。v0.1.11 输在 `inject: []`；v0.1.12 误按动态闭包写成裸 `React`，静态 realm 没有该变量，`apply` 首行抛错被自身 catch 吞掉，图标仍不显示（真机 `service-ready` 已是 0.1.12，说明版本没问题）。v0.1.13 回到官方契约，并新增 **client 侧落盘诊断**：`factory` / `react` / `apply` / `slot-registered` / `slot-error` / `render` / `upload-*` / `import-result` 经 `/webchat/api/client-diag` 写进 `diagnostic.log`（fetch 不可用时退回 iframe 通道），真机一眼能看到断在哪一步。上传仍走隐藏 bridge iframe 代理 `postMessage`，按钮仍在**左下角** `conversation.input.left`（list 槽，专用 id）。v0.1.10 给 `inject` 诊断补 `source` 字段；真机已确认当前走 `disk`（磁盘兜底）。v0.1.9 加 `scripts/import-zip.mjs` 命令行导入。**P1-5 已于 12-12 真机证伪：两轮 `existingSnapshots` 均为 0、`messages-after` 各只有一条 `chat-bridge-history`——重复注入不成立**（此前「待取证」结论已订正，保留下文原文作沿革）。
 >
 > 状态：**v0.1.8**（真机取证后修 P1-4 注入顺序）。`npm test` **48/48 通过**。v0.1.8 依据 v0.1.7 真机 `messages-before` 修 **P1-4**：真机顺序是 `[plugin:meow-memory, user(本轮输入), runtime-context]`——本轮用户消息不在尾部、后面还跟 runtime-context，无脑 concat 会把历史放到运行时上下文之后；改为识别最后一条 `source.kind==='user'` 的原生用户消息、把快照插到它之前作为前情（找不到锚点则退回追加），并写 `messages-after` 日志供核对。v0.1.7 的 P0-2 判定修复保留。P1-5 重复注入待导入网页历史后取证（此前内核 0 轮历史是如实反映、用户尚未导入）。v0.1.7 依据 v0.1.6 真机日志修 **P0-2**：真机两轮证明 agent 上 `preset.id` / `presetId` / `config.preset` / `meta.agentPreset` **四个字段全为 null**，唯一可靠落点是官方 API `ctx.get('agentPresets').presetForSession(agent.session)`（真机返回字符串 `"chat-bridge"`）——此前判定一直用错字段、`judgedHit:false`，历史回传从未真正注入过；现改为官方 API 优先（兼容字符串/对象 id）、agent 字段兜底，并让诊断横幅显示真实版本号（此前 `version:null` 无法分辨加载版本）。P1-4 注入顺序 / P1-5 重复注入仍待本版真机取证，未改判定位置。v0.1.6 把诊断探针改为**落盘取证**：真机证明 `ctx.logger` 不进 DevTools Console、也不落文件，故每次 pre-step 诊断追加写到 `<DSH_HOME>/chat-mode-bridge/diagnostic.log`（全量、带时间戳），并写 `service-ready` 启动横幅区分「插件没加载」与「pre-step 没触发」；可用 `config.diagFile` 覆盖路径。仓库 `https://github.com/vivasolo/chat-mode-bridge`。v0.1.4 修 P0-1 补桥（IndexedDB 真实承载）、P0-3 数据 API 鉴权，并为 P0-2/P1-4/P1-5 加只读诊断探针。v0.1.5 继续修三项：**模式不出现真根因**——`register()` 对 mount 失败不抛错、只写 `record.broken`、UI 过滤 broken，故注册后调 `resolve()` 自检并「完整→精简→空树」逐级降级（空树保底，模式必现，broken 原因写日志）；**P1-6** 历史库默认改到 `<DSH_HOME>/chat-mode-bridge/history`（不再随插件升级丢失），旧 `.history` 自动迁移；**P1-7** ZIP 解压加四道限额（输入 128MB / 条目 4096 / 单条 64MB / 累计 256MB / 压缩比 500）防 bomb。目录在 `G:/WorkBuddy/2026-12-12-11-57-48/chat-mode-bridge`。遵守护栏：不动 DSH 本体与已装插件、不动情感记忆库。
 >
@@ -80,7 +82,7 @@ chat-mode-bridge/
 
 ```bash
 npm install   # 已装 fflate
-npm test      # 58/58 通过（端到端 + 静态服务 + 桥接行为 + 静态 client 模块契约与诊断 + 导入按钮 postMessage 链路 + preset 注册/降级 + 安全 + 历史库迁移 + ZIP bomb + P0-2 判定 + P1-4 注入顺序 + 回传来源）
+npm test      # 59/59 通过（端到端 + 静态服务 + 桥接行为 + 静态 client 模块契约与诊断 + 导入按钮与预填引导语 + preset 注册/降级 + 安全 + 历史库迁移 + ZIP bomb + P0-2 判定 + P1-4 注入顺序 + 回传来源）
 ```
 
 ## 真机取证状态
@@ -91,13 +93,17 @@ npm test      # 58/58 通过（端到端 + 静态服务 + 桥接行为 + 静态 
 2. ✅ **P1-4 注入顺序已定性并修复（v0.1.8）**：真机 `messages-before` 为 `[meow-memory, user, runtime-context]`，本轮用户输入不在尾部；快照现插到 user 之前（真机三条顺序测试覆盖），并有 `messages-after` 日志核对。
 3. ✅ **P1-5 重复注入已证伪（12-12 真机，v0.1.9）**：导入 `sample-webchat.zip`（2 轮）后在聊天模式连发两轮，两轮 `inject` 均为 `{rounds:2, existingSnapshots:0}`；`messages-after` 分别只有一条 `chat-bridge-history`，插在本轮 user 之前。原待办（见上段沿革）已完成，`injectedCount` 1→2 是服务累计请求次数，不是重复。
 4. ✅ **回传来源已真机确认（12-13，v0.1.10→v0.1.12 日志）**：`inject.source` 实际为 `disk`，即走磁盘兜底，浏览器 IndexedDB 回写链路未生效（不影响回传正确性，历史确实注入了）。待导入按钮可用后再看是否会切到 `indexeddb`。
-5. ⏳ **client 半边按钮待真机确认（v0.1.13）**：新增 `client-diag` 行，覆盖 factory → react → apply → slot → render；据此判定按钮未显示究竟停在哪个环节。
+5. ✅ **client 半边按钮已真机确认（12-13，v0.1.13）**：`client-diag` 完整序列通过，导入真实 ZIP 264 条消息成功。按此前的错误结论订正过两版（详见顶部状态），现以真机日志为准。
 
-用法：装 v0.1.13 → 完全重启 DSH → 维护者读 `diagnostic.log` 的 `client-diag` 行，再进「聊天（网页记忆）」模式发一轮核 `inject` 行（`source` + `existingSnapshots` + `injectedCount`）。取证完在 `cordis.patch.yml` 设 `diagnose: false` 关闭。
+6. ⏳ **大 ZIP 导入后的回传轮数待真机确认**：导入 264 条消息后尚未发消息（最后一条 `inject` 早于导入时间）；发一轮后核 `inject.rounds` 与 `source` 是否切到 `indexeddb`。
+
+用法：装 v0.1.14 → 完全重启 DSH → 读 `diagnostic.log` 的 `client-diag` 行，再进「聊天（网页记忆）」模式发一轮核 `inject` 行（`source` + `rounds` + `existingSnapshots` + `injectedCount`）。取证完在 `cordis.patch.yml` 设 `diagnose: false` 关闭。
 
 ## 导入网页对话（v0.1.11 起）
 
-**左下角**输入框工具行（"+" 附近）有一个上传按钮（aria-label 为「导入网页对话 ZIP」）：点它选网页版导出的 ZIP，成功后按钮旁显示 `✓<消息数>`，鼠标悬停可看会话数与消息数；失败显示 `!` 与原因。命令行仍可用：`node scripts/import-zip.mjs <导出.zip>`。
+**左下角**输入框工具行（"+" 附近）有一个上传按钮（aria-label 为「导入网页对话 ZIP」）：点它选网页版导出的 ZIP，成功后按钮旁显示 `✓<消息数>`，鼠标悬停可看会话数与「发送后下一轮生效」提示；失败显示 `!` 与原因。命令行仍可用：`node scripts/import-zip.mjs <导出.zip>`。
+
+**v0.1.14 起**：导入成功后会往输入框预填一句「继续」（官方 `inputActions.insertText`，可撤销、可直接改），你只需点发送。这是**预填不是自动发送**——官方 `InputActions` 有 `submit()`，但按用户裁定不调用它，避免替你消耗一次模型请求。导入的是「记忆」：历史会在你发的下一轮作为前情注入模型，界面不会显示网页对话的气泡，也不会自动打开一个 DSH 会话。
 
 > 实现约束（v0.1.13 订正，v0.1.12 的说法有误）：本插件是**静态 client 模块**，不是 evaluator 里的动态插件闭包；`require` 由 `factory(require)` 注入，`require('react')` 是官方 fixture 用法，`inject` 必须声明 `['slots']` 才能拿到 `ctx.slots`。上传统一由隐藏 bridge iframe 代为 fetch 并 postMessage 回执（不依赖静态 realm 的 fetch 可用性）。按钮所在 `conversation.input.left` 是 list 型槽，新 id 为 additive，不遮蔽已有控件；左下角"+"弹出的命令菜单属于 DSH 本体，不往里插项。
 >

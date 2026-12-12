@@ -171,31 +171,45 @@ test('选 ZIP 后经 FileReader → postMessage 把 base64 发给 bridge iframe'
   assert.ok(diags.some((d) => d.stage === 'upload-sent'))
 })
 
-test('bridge 回执成功后 UI 显示 ✓消息数，失败显示 ! 与原因', () => {
+test('bridge 回执成功后 UI 显示 ✓消息数并预填引导语，失败显示 ! 与原因', () => {
   const { plugin, react, listeners, diags } = loadClient()
   const registrations = []
+  const inserts = []
+  const inputActions = {
+    captureInsertion() { return { start: 0, end: 0, draftRev: 7 } },
+    insertText(text, span) { inserts.push({ text, span }); return true },
+  }
+  const props = { inputActions }
   plugin.apply(slotsCtx(registrations))
   // useEffect 在首次渲染时才注册 message 监听（与真实 React 一致）。
   react._reset()
-  registrations[0].component()
+  registrations[0].component(props)
   assert.ok(typeof listeners.message === 'function', '须监听 bridge 回执')
 
   listeners.message({
     origin: 'http://localhost',
     data: { source: 'chat-bridge-kernel', type: 'chat-bridge-import-result', ok: true, sessions: 1, messages: 4 },
   })
+  assert.equal(inserts.length, 1, '导入成功后须预填一次')
+  assert.equal(inserts[0].text, '继续', '引导语短且可删改')
+  assert.equal(inserts[0].span.draftRev, 7, '须带 revision-guarded span')
+  assert.ok(diags.some((d) => d.stage === 'prefill' && d.ok === true))
   react._reset()
-  let status = find(registrations[0].component(), (n) => n.props && n.props.role === 'status')
+  let tree = registrations[0].component(props)
+  let status = find(tree, (n) => n.props && n.props.role === 'status')
   assert.equal(String(status.children[0]), '✓4')
+  assert.match(String(tree.props.title), /下一轮生效/, '提示须说明何时生效')
 
   listeners.message({
     origin: 'http://localhost',
     data: { source: 'chat-bridge-kernel', type: 'chat-bridge-import-result', ok: false, error: 'bad zip' },
   })
   react._reset()
-  status = find(registrations[0].component(), (n) => n.props && n.props.role === 'status')
+  tree = registrations[0].component(props)
+  status = find(tree, (n) => n.props && n.props.role === 'status')
   assert.equal(String(status.children[0]), '!')
   assert.match(String(status.props.title), /导入失败：bad zip/)
+  assert.equal(inserts.length, 1, '失败回执不得预填')
 
   // 跨源回执必须忽略。
   listeners.message({
@@ -203,9 +217,33 @@ test('bridge 回执成功后 UI 显示 ✓消息数，失败显示 ! 与原因',
     data: { source: 'chat-bridge-kernel', type: 'chat-bridge-import-result', ok: true, messages: 9 },
   })
   react._reset()
-  status = find(registrations[0].component(), (n) => n.props && n.props.role === 'status')
+  status = find(registrations[0].component(props), (n) => n.props && n.props.role === 'status')
   assert.equal(String(status.children[0]), '!', '跨源消息不得改变状态')
   assert.ok(diags.filter((d) => d.stage === 'import-result').length === 2, '只记两条合法回执')
+})
+
+test('inputActions 缺失或 insertText 拒绝时，导入结果仍正确且不崩', () => {
+  for (const props of [
+    {},
+    { inputActions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }), insertText: () => false } },
+    { inputActions: { captureInsertion() { throw new Error('editor locked') } } },
+  ]) {
+    const { plugin, react, listeners, diags } = loadClient()
+    const registrations = []
+    plugin.apply(slotsCtx(registrations))
+    react._reset()
+    registrations[0].component(props)
+    listeners.message({
+      origin: 'http://localhost',
+      data: { source: 'chat-bridge-kernel', type: 'chat-bridge-import-result', ok: true, sessions: 1, messages: 264 },
+    })
+    react._reset()
+    const tree = registrations[0].component(props)
+    const status = find(tree, (n) => n.props && n.props.role === 'status')
+    assert.equal(String(status.children[0]), '✓264')
+    assert.match(String(tree.props.title), /下一轮生效/)
+    assert.ok(diags.some((d) => d.stage === 'prefill' && d.ok === false))
+  }
 })
 
 test('React 缺失时仍挂载 iframe，数据桥不被 UI 拖垮', () => {
