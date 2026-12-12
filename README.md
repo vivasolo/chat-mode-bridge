@@ -2,7 +2,7 @@
 
 把 chat-demo 的**数据内核**变成 DSH 的后台常驻层，通过工作模式切换在「聊天（网页记忆）」与原生工作模式之间切换。网页 UI 套壳不显示，数据层原样保留。
 
-> 状态：**v0.1.2**。导入与回传真实可用（`npm test` 通过），已推送 GitHub（`https://github.com/vivasolo/chat-mode-bridge`）。v0.1.2 修复「模式不出现」：正式 preset 声明回到 DSH 官方 `@deepseek-ai/dsh-agent-preset` patch 行（与内置 5 个模式同款，UI 才会列进模式选择器），并删掉 v0.1.0 里不存在的 `chat-mode-bridge/inject` 插件行——那行让 mount 失败、preset 被标 broken，而 UI 会过滤 broken preset。宿主代码仍保留幂等 `register()` 兜底（先 `list()` 去重）。已带 `webview/dist`，浏览器 IndexedDB 有承载。目录在 `G:/WorkBuddy/2026-12-12-11-57-48/chat-mode-bridge`，只读参考仓库在同级 `*-upstream`。遵守护栏：不动 DSH 本体与已装插件、不动情感记忆库。
+> 状态：**v0.1.3**。导入与回传真实可用（`npm test` 通过），已推送 GitHub（`https://github.com/vivasolo/chat-mode-bridge`）。v0.1.3 按真机证据修「模式不出现」：插件 patch 层写 `@deepseek-ai/dsh-agent-preset` 会触发 `cross-layer duplicate loader names`（与官方 dsh-web-app 层同名），声明行被遮蔽；改为代码侧轮询 `ctx.get('agentPresets')` 后 `register()` 软注册——与本机「红队 / 无限制」等已显示模式的写法一致，卸载时释放。已带 `webview/dist`，浏览器 IndexedDB 有承载。目录在 `G:/WorkBuddy/2026-12-12-11-57-48/chat-mode-bridge`，只读参考仓库在同级 `*-upstream`。遵守护栏：不动 DSH 本体与已装插件、不动情感记忆库。
 
 ## 安装
 
@@ -28,7 +28,7 @@
 - 新建会话 → 模式选择器选「聊天（网页记忆）」→ 走精简提示词 + 保留插件工具 + 回传桥接。
 - 不选 → DSH 原生工作模式，行为与未安装本插件完全一致。
 - 聊天模式下，billion-context、meow-memory 等**已装插件工具照常可用**（`keepPluginTools: true`，profile 全局注入不受 preset 影响）。
-- ⚠️ v0.1.0/v0.1.1 装完模式不出现：**v0.1.0** 的 patch preset 里带了不存在的 `chat-mode-bridge/inject` 行，mount 失败 → preset 被标 broken → UI 过滤掉；**v0.1.1** 改用纯代码 `ctx.agentPresets.register()`，但 UI 的模式选择器读的是 registry 列表，兜底路径没进 patch，仍不出现。v0.1.2 恢复官方 patch 声明并删掉幽灵行，代码注册改为幂等兜底（见 `test/preset.test.js` 回归测试）。
+- ⚠️ 连续三版「模式不出现」的教训：**v0.1.0** patch preset 里带了不存在的 `chat-mode-bridge/inject` 行，mount 失败 → broken 被 UI 过滤；**v0.1.1** 纯代码 register + `ctx.inject(['agentPresets'])` 未走通；**v0.1.2** 恢复 patch 声明，真机日志给出 `cross-layer duplicate loader names`，声明行被官方层遮蔽。**v0.1.3** 起 patch 只留插件本体，preset 走已验证的轮询软注册（见 `test/preset.test.js` 回归测试）。
 
 ## 记忆与冲突（要点）
 

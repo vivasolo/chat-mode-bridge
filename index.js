@@ -1,11 +1,12 @@
 /**
  * chat-mode-bridge 宿主半边。
  *
- * 职责两件事：
+ * 职责三件事：
  *   1. 在 /webchat 下托管 chat-demo 数据内核（IndexedDB + ZIP 导入器 + 回传 API），
  *      让浏览器内核常驻但不显示面板 UI——数据层活着，界面套壳不出现。
- *   2. 注册 chat-bridge-inject 服务：在 agent/pre-step 阶段把网页历史回传给模型，
+ *   2. 注册 chatBridge 服务：在 agent/pre-step 阶段把网页历史回传给模型，
  *      使「聊天（网页记忆）」模式下导入的对话有原网页版的参与感。
+ *   3. 用 ctx.agentPresets.register() 软注册「聊天（网页记忆）」preset，卸载时释放。
  *
  * 边界（作者护栏）：
  *   - 不安装本插件、不改动 DSH 本体与任何已装插件。
@@ -19,7 +20,11 @@ import { createInjectService } from './src/bridge.js'
 import { definition as presetDefinition } from './presets/chat-bridge/definition.js'
 
 export const name = 'chat-mode-bridge'
-export const inject = ['webServer', 'agents']
+export const inject = ['webServer']
+
+/** 注册表可能晚于本插件出现，轮询等待；与 dsh-purge-community/lib/presets-plugin.js 同款。 */
+const RETRY_LIMIT = 40
+const RETRY_DELAY_MS = 500
 
 /**
  * 插件入口。
@@ -47,33 +52,58 @@ export function apply(ctx, config = {}) {
   //    工作模式（preset != chat-bridge）一律放行原消息，行为与未装本插件时一致。
   ctx.provide('chatBridge', createInjectService(ctx, options, kernel))
 
-  // 3) 「聊天（网页记忆）」preset 的幂等兜底。
-  //    正式声明在 cordis.patch.yml（官方 @deepseek-ai/dsh-agent-preset 行，与内置 5 个模式
-  //    完全同款，能进新建会话的模式选择器）。这里只在该部署没走 patch 时补注册：
-  //    先 list() 看 id 是否已存在——包括 broken 的旧声明——存在就不重复注册，避免
-  //    "Duplicate agent preset" 把兜底路径也一起弄坏。
-  //    注册表可能比本插件晚出现；ctx.inject 回调带的子上下文有 agentPresets 依赖，
-  //    必须把它传下去，不能闭包里继续用外层 ctx。
-  let disposePreset
-  const declarePreset = async (serviceCtx) => {
-    if (disposePreset) return
-    const registry = serviceCtx?.get?.('agentPresets') ?? ctx.get?.('agentPresets')
-    if (!registry || typeof registry.register !== 'function') return
+  // 3) 软注册「聊天（网页记忆）」preset。
+  //    不用 cordis.patch.yml 声明行：那会与官方 @deepseek-ai/dsh-web-app 层同名 loader
+  //    冲突（真机日志 "cross-layer duplicate loader names"），声明行被遮蔽。
+  //    不用「以 agentPresets 为依赖的 inject 子插件」：本机已验证可用的写法是
+  //    ctx.get('agentPresets')，见 dsh-purge-community/lib/presets-plugin.js。
+  //    先 list() 去重，避免与残留的旧声明撞出 "Duplicate agent preset"。
+  let release
+  let stopped = false
+  let tries = 0
+
+  const registry = () => {
     try {
-      if (typeof registry.list === 'function') {
-        const existing = await registry.list()
+      const fromProxy = ctx.agentPresets
+      if (fromProxy && typeof fromProxy.register === 'function') return fromProxy
+    } catch { /* 未 inject 时读属性会抛 */ }
+    try {
+      const fromGet = ctx.get?.('agentPresets')
+      if (fromGet && typeof fromGet.register === 'function') return fromGet
+    } catch { /* 服务还没起 */ }
+    return null
+  }
+
+  const declare = async () => {
+    if (stopped) return
+    const reg = registry()
+    if (!reg) {
+      if (tries++ < RETRY_LIMIT) setTimeout(() => void declare(), RETRY_DELAY_MS)
+      return
+    }
+    try {
+      if (typeof reg.list === 'function') {
+        const existing = await reg.list()
         if (existing.some((preset) => preset?.id === presetDefinition.id)) {
-          ctx.logger?.info?.(`chat-mode-bridge: preset "${presetDefinition.id}" 已由 profile patch 声明，跳过重复注册`)
+          ctx.logger?.info?.(`chat-mode-bridge: preset "${presetDefinition.id}" 已存在，跳过重复注册`)
           return
         }
       }
-      const dispose = await registry.register(presetDefinition)
-      if (typeof dispose === 'function') disposePreset = dispose
-      ctx.logger?.info?.(`chat-mode-bridge: preset "${presetDefinition.id}" declared — 选择「${presetDefinition.name}」开始聊天记忆模式`)
+      release = await reg.register(presetDefinition)
+      if (stopped) { await release?.(); release = undefined; return }
+      ctx.logger?.info?.(`chat-mode-bridge: 已注册预设 ${presetDefinition.id}（${presetDefinition.name}）`)
     } catch (error) {
-      ctx.logger?.warn?.(`chat-mode-bridge: preset 注册失败: ${error instanceof Error ? error.message : String(error)}`)
+      const message = error instanceof Error ? error.message : String(error)
+      ctx.logger?.warn?.(`chat-mode-bridge: preset 注册失败 ${message}`)
+      // 重复注册 / 定义非法属于终态；其余等注册表就绪后再试。
+      if (/already|duplicate|invalid/i.test(message)) return
+      if (tries++ < RETRY_LIMIT) setTimeout(() => void declare(), RETRY_DELAY_MS * 2)
     }
   }
-  ctx.inject(['agentPresets'], (serviceCtx) => { void declarePreset(serviceCtx) })
-  ctx.effect(() => () => { if (typeof disposePreset === 'function') disposePreset() }, 'chat-bridge.preset-dispose')
+
+  void declare()
+  ctx.effect(() => async () => {
+    stopped = true
+    try { await release?.() } catch { /* ignore */ }
+  }, 'chat-bridge.preset-registration')
 }

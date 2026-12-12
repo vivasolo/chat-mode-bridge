@@ -1,10 +1,12 @@
 /**
- * preset 注册自测（回归 v0.1.0 / v0.1.1「模式不出现」的 bug）。
+ * preset 注册自测（回归 v0.1.0 ~ v0.1.2「模式不出现」的连续踩坑）。
  *
- * 教训：
- *   v0.1.0 patch 声明带不存在的 chat-mode-bridge/inject 行 → mount 失败 → broken
- *   preset 被 UI 过滤；v0.1.1 只留代码 register，没走 UI 真正读取的 patch 路径。
- *   v0.1.2 用官方 patch 声明 + 代码幂等兜底，两边都要在，且不重复注册。
+ * 教训链：
+ *   v0.1.0 patch 声明带不存在的 chat-mode-bridge/inject 行 → mount 失败 → broken 被 UI 过滤；
+ *   v0.1.1 纯代码 register + ctx.inject(['agentPresets'])，未走通；
+ *   v0.1.2 恢复 patch 声明 → 真机日志 cross-layer duplicate loader names，声明行被遮蔽；
+ *   v0.1.3 按本机已验证的 dsh-purge-community 写法：inject=['webServer'] + 轮询
+ *          ctx.get('agentPresets') + list() 去重 + register()，patch 里绝不写声明行。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -35,23 +37,20 @@ test('preset 不含不存在的 ./inject 插件行', () => {
   assert.ok(!names.some((n) => n.includes('./inject')))
 })
 
-test('cordis.patch.yml 用官方 agent-preset 行声明，且 plugins 不含幽灵插件', async () => {
+test('cordis.patch.yml 只插插件本体，绝不声明 agent-preset 行', async () => {
   const patch = await fs.readFile(path.join(root, 'cordis.patch.yml'), 'utf-8')
   const effective = patch.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n')
-  assert.match(effective, /name:\s*['"]@deepseek-ai\/dsh-agent-preset['"]/)
-  assert.match(effective, /id:\s*chat-bridge/)
-  assert.match(effective, /name:\s*'@deepseek-ai\/dsh-persona'/)
-  assert.match(effective, /name:\s*'@deepseek-ai\/dsh-latest-reminder'/)
-  assert.match(effective, /name:\s*'@deepseek-ai\/dsh-tool-web'/)
-  assert.match(effective, /name:\s*cordis:group/)
+  assert.match(effective, /id:\s*chat-mode-bridge/)
+  assert.ok(!effective.includes('@deepseek-ai/dsh-agent-preset'), '同名 loader 跨层冲突会让声明行被遮蔽')
   assert.ok(!effective.includes('chat-mode-bridge/inject'), '幽灵插件行会让 preset broken 并被 UI 隐藏')
 })
 
-test('index.js 兜底注册前先 list() 去重，并把注入的子上下文传下去', async () => {
+test('index.js 用轮询软注册，且先 list() 去重', async () => {
   const indexSrc = await fs.readFile(path.join(root, 'index.js'), 'utf-8')
-  assert.match(indexSrc, /agentPresets/)
-  assert.match(indexSrc, /\.register\(presetDefinition\)/)
-  assert.match(indexSrc, /ctx\.inject\(\['agentPresets'\]/)
-  assert.match(indexSrc, /registry\.list\(\)/)
-  assert.match(indexSrc, /declarePreset\(serviceCtx\)/)
+  assert.match(indexSrc, /export const inject = \['webServer'\]/)
+  assert.match(indexSrc, /ctx\.get\?\.\('agentPresets'\)/)
+  assert.match(indexSrc, /reg\.list\(\)/)
+  assert.match(indexSrc, /reg\.register\(presetDefinition\)/)
+  assert.match(indexSrc, /RETRY_LIMIT/)
+  assert.ok(!indexSrc.includes("ctx.inject(['agentPresets']"), '不要再用未被本机验证的 inject 子插件写法')
 })

@@ -3,9 +3,9 @@
  *
  * 形状照 DSH 官方 definition（见 dsh-multitask/presets/.../composition.mjs 的
  * `definition`）：{ id, name, description, order, plugins }。
- * 正式声明在 cordis.patch.yml 的 `@deepseek-ai/dsh-agent-preset` 行（与 DSH 内置
- * 模式同款，能进模式选择器）；这里保留同一份定义，供 index.js 在 patch 未生效时
- * 幂等兜底注册。两处 id 必须一致，兜底前会先 list() 去重。
+ * 由 index.js 轮询 ctx.get('agentPresets') 后 register() 注册（本机已验证的软注册写法）。
+ * 不要搬进 cordis.patch.yml 的 `@deepseek-ai/dsh-agent-preset` 行：会与官方
+ * dsh-web-app 层同名 loader 冲突并被遮蔽（真机日志 cross-layer duplicate loader names）。
  *
  * plugins 只列真正可挂载的 npm 包（与官方 chat preset 对齐）：
  *   - persona：精简提示词（一句身份 + 关运行时上下文），拿回网页版灵气并省 token
