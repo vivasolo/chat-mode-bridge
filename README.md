@@ -2,7 +2,9 @@
 
 把 chat-demo 的**数据内核**变成 DSH 的后台常驻层，通过工作模式切换在「聊天（网页记忆）」与原生工作模式之间切换。网页 UI 套壳不显示，数据层原样保留。
 
-> 状态：**v0.1.3**。导入与回传真实可用（`npm test` 通过），已推送 GitHub（`https://github.com/vivasolo/chat-mode-bridge`）。v0.1.3 按真机证据修「模式不出现」：插件 patch 层写 `@deepseek-ai/dsh-agent-preset` 会触发 `cross-layer duplicate loader names`（与官方 dsh-web-app 层同名），声明行被遮蔽；改为代码侧轮询 `ctx.get('agentPresets')` 后 `register()` 软注册——与本机「红队 / 无限制」等已显示模式的写法一致，卸载时释放。已带 `webview/dist`，浏览器 IndexedDB 有承载。目录在 `G:/WorkBuddy/2026-12-12-11-57-48/chat-mode-bridge`，只读参考仓库在同级 `*-upstream`。遵守护栏：不动 DSH 本体与已装插件、不动情感记忆库。
+> 状态：**v0.1.4**（代码修复完成，待安装验证）。`npm test` **24/24 通过**。仓库 `https://github.com/vivasolo/chat-mode-bridge`。本版按代码审查交叉验证修两项不依赖真机的缺陷：**P0-1** 补桥——用极简 `webview/bridge/` 页面替换 6.4M chat-demo 前端，让隐藏 iframe 的 IndexedDB 真实承载会话并回写为回传优先源（磁盘兜底）；**P0-3** 数据 API 加来源校验（跨站 403）+ webServer 显式 `auth: required`。同时按用户要求为 **P0-2 / P1-4 / P1-5** 加只读诊断探针（不改判定/注入逻辑），待真机取证后再定修法。v0.1.3 的 preset 软注册写法保留。目录在 `G:/WorkBuddy/2026-12-12-11-57-48/chat-mode-bridge`。遵守护栏：不动 DSH 本体与已装插件、不动情感记忆库。
+>
+> ⚠️ 架构诚实说明：磁盘 JSONL 与浏览器 IndexedDB 是**两份存储**，由 bridge 页面同步；pre-step 优先读 IndexedDB 回写源、故障回退磁盘。旧版 README 称「数据只在浏览器层」不准确，见 `docs/architecture.md`。
 
 ## 安装
 
@@ -14,11 +16,13 @@
 
 作者要保留 chat-demo 三样东西：ZIP 导入器 / 解析器、IndexedDB 数据库本身、历史消息回传 API——这是网页版「灵气」和「参与感」的来源，不能丢。同时要以工作模式切换方式运行，且后续 DSH 升级不能带来大工程量。
 
-结论（方案1）：把数据内核隔离在**浏览器层**，用隐藏 iframe 常驻；DSH 侧只通过官方扩展点 `agent/pre-step` 读回传。DSH 升不升级都碰不到浏览器数据层，也不用改 DSH 存储/管线。
+结论（方案1 + v0.1.4 补桥）：ZIP 导入器 / 解析器 / 回传规则在 **Node 侧**（`kernel/`），浏览器**隐藏 iframe 承载真实 IndexedDB**，两者由极简 bridge 页面同步；DSH 侧只通过官方扩展点 `agent/pre-step` 读回传（优先 IndexedDB 回写源，磁盘兜底）。DSH 升不升级都不碰这两层。
 
 | 层 | 做什么 | 位置 |
 |---|---|---|
-| 数据内核 | chat-demo 前端 + IndexedDB + ZIP 导入器 + 回传 API | 浏览器隐藏 iframe（`/webchat/`） |
+| ZIP 导入器 / 解析器 | fflate 解压 + v3 schema + 分支线性化 | `kernel/import-archive.js`、`schema.js`、`to-local.js` |
+| 磁盘历史库（兜底） | 明文 JSONL 会话 + active 指针 | `kernel/.history/` |
+| 浏览器数据内核 | IndexedDB（chat-mode-bridge v11）+ 轮询灌库 + 回写 | `webview/bridge/index.html`（隐藏 iframe `/webchat/`） |
 | 回传桥接 | pre-step 注入网页历史快照 | `src/bridge.js`、`src/kernel-server.js` |
 | 模式切换 | 注册新 preset `chat-bridge` | `presets/chat-bridge/definition.js` + `index.js` 的 `register()` |
 | 记忆回传 API 移植 | getContextRounds / isUsableReply / READ_LINK 规则 | `kernel/reply-adapter.js` |
@@ -45,10 +49,10 @@ chat-mode-bridge/
 ├── index.js               宿主入口：内核路由 + 桥接服务 + preset 注册
 ├── presets/chat-bridge/
 │   └── definition.js      preset 声明（id/name/描述/plugins）
-├── client.js              浏览器半边：隐藏 iframe 常驻
+├── client.js              浏览器半边：隐藏 iframe 加载 bridge 页面
 ├── src/
-│   ├── bridge.js           agent/pre-step 回传注入（官方扩展点）
-│   └── kernel-server.js    /webchat 路由骨架 + 回传读取接口
+│   ├── bridge.js           agent/pre-step 回传注入 + 真机诊断探针
+│   └── kernel-server.js    /webchat 路由 + 来源校验 + 回传读取（IDB 优先/磁盘兜底）
 ├── kernel/
 │   ├── reply-adapter.js    回传 API 移植（记忆正确性核心）
 │   ├── schema.js           归档 v3 格式校验
@@ -60,9 +64,11 @@ chat-mode-bridge/
 │   ├── e2e.test.js         端到端自测（导入/回传/分支）
 │   ├── static.test.js      静态服务自测（5 项）
 │   └── preset.test.js      preset 注册自测（回归模式不出现 bug）
-├── webview/dist/           chat-demo v0.1.4 构建产物 + brand-mark.svg
+├── webview/bridge/         极简同源 bridge 页面（IndexedDB 承载 + 回写）
+├── webview/dist/           chat-demo 旧构建产物（v0.1.4 起不再由入口页加载）
+├── webview/brand-mark.svg
 ├── docs/
-│   ├── architecture.md     架构与数据流
+│   ├── architecture.md     架构与数据流（v0.1.4 修订版）
 │   ├── memory-and-safety.md 记忆机制、冲突判断、护栏
 │   └── acceptance.md       验收标准逐条对照
 └── LICENSE                 MIT
@@ -71,8 +77,18 @@ chat-mode-bridge/
 
 ```bash
 npm install   # 已装 fflate
-npm test      # 13/13 通过（端到端 + 静态服务 + preset 注册）
+npm test      # 24/24 通过（端到端 + 静态服务 + 桥接行为 + preset 注册 + 安全）
 ```
+
+## 待真机取证（v0.1.4 诊断探针）
+
+三项需要真机数据才能定修法，**本版只加只读日志、不动判定/注入逻辑**：
+
+1. **P0-2 preset 实际字段**：agent 上 preset id 到底挂哪里（源码见 `agent.meta.agentPreset` / 官方 `presetForSession(session)`）。
+2. **P1-4 注入顺序**：`decision.messages` 实际内容与顺序——快照 concat 在尾部是否正确。
+3. **P1-5 重复注入**：连续两轮后第二轮 prompt 是否含两份快照。
+
+用法：装本版 → 进「聊天（网页记忆）」模式连发两轮 → 从插件日志里抓 `[chat-bridge:diag]` 前缀的行（前 8 轮打印，含 `agent-preset-fields` / `messages-before` / `inject` 三类）→ 发给维护者。取证完在 `cordis.patch.yml` 设 `diagnose: false` 关闭。
 
 ## 明确不做
 

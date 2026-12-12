@@ -57,6 +57,28 @@ export async function setActiveSession(sessionId, storeDir) {
   )
 }
 
+/** 读取指定会话的消息数组；没有该会话时返回 []。 */
+export async function readSession(sessionId, storeDir) {
+  const root = storeRoot(storeDir)
+  try {
+    const body = await fs.readFile(path.join(root, 'sessions', `${safeId(sessionId)}.jsonl`), 'utf8')
+    return body.split(/\r?\n/u).filter(Boolean).map((line) => JSON.parse(line))
+  } catch {
+    return []
+  }
+}
+
+/** 读取当前 active 会话 id；没有时返回 null。 */
+export async function readActiveSessionId(storeDir) {
+  const root = storeRoot(storeDir)
+  try {
+    const active = JSON.parse(await fs.readFile(path.join(root, ACTIVE_FILE), 'utf8'))
+    return active?.sessionId ?? null
+  } catch {
+    return null
+  }
+}
+
 /** 读取当前 active 会话的消息数组；没有库时返回 []（pre-step 放行原消息）。 */
 export async function readActiveHistory(storeDir) {
   const root = storeRoot(storeDir)

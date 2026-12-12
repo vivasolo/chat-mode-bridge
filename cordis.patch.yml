@@ -22,3 +22,6 @@
         bridgeStrategy: snapshot
         # 是否在聊天模式保留 DSH 已安装插件的工具（billion-context / meow-memory 等）
         keepPluginTools: true
+        # v0.1.4 诊断探针：打印 agent preset 字段 / messages 顺序 / 快照重复情况。
+        # 取证完成后改为 false 关闭。
+        diagnose: true

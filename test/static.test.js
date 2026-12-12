@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url'
 import { createKernelServer } from '../src/kernel-server.js'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
-const DIST = path.join(ROOT, 'webview', 'dist')
 const tmp = fs.mkdtempSync(path.join(ROOT, '.test-store-'))
 
 /** 起一个临时 HTTP 服务，返回 base URL。 */
@@ -25,24 +24,65 @@ function start() {
 
 const get = (base, p) => fetch(`${base}${p}`)
 
-test('入口页 /webchat/ 返回 200 且注入引导脚本', async (t) => {
+test('入口页 /webchat/ 返回极简 bridge 页面（P0-1 补桥）', async (t) => {
   const { server, base } = await start()
   t.after(() => server.close())
   const res = await get(base, '/webchat/')
   assert.equal(res.status, 200)
   assert.match(res.headers.get('content-type'), /text\/html/)
   const html = await res.text()
-  assert.match(html, /chat-demo:api-key/)
-  assert.match(html, /<div id="root">/)
+  assert.match(html, /chat-bridge-kernel/, 'bridge 页面带 postMessage 状态上报')
+  assert.match(html, /indexedDB\.open/, 'bridge 页面真实打开 IndexedDB')
+  assert.ok(!html.includes('chat-demo:api-key'), '不再注入已废弃前端的占位 key')
 })
 
-test('构建产物 JS 可访问且 MIME 正确', async (t) => {
+test('bridge 路径也可访问', async (t) => {
   const { server, base } = await start()
   t.after(() => server.close())
-  const jsFile = fs.readdirSync(path.join(DIST, 'static', 'js')).find((f) => f.endsWith('.js'))
-  const res = await get(base, `/webchat/static/js/${jsFile}`)
+  const res = await get(base, '/webchat/bridge/')
   assert.equal(res.status, 200)
-  assert.match(res.headers.get('content-type'), /javascript/)
+  assert.match(res.headers.get('content-type'), /text\/html/)
+})
+
+test('IndexedDB 回写成为回传优先源，磁盘作兜底（P0-1 补桥）', async (t) => {
+  const { server, base } = await start()
+  t.after(() => server.close())
+  // 尚未回写时，bridge-state 显示非 fresh。
+  const before = await (await get(base, '/webchat/api/bridge-state')).json()
+  assert.equal(before.indexeddbFresh, false)
+
+  // 模拟 bridge 页面回写一条历史。
+  const payload = {
+    sessionId: 'web-chat-001',
+    messages: [
+      { role: 'user', content: '来自 IndexedDB 的提问' },
+      { role: 'assistant', status: 'done', blocks: [{ type: 'text', text: '来自 IndexedDB 的回答' }] },
+    ],
+  }
+  const posted = await fetch(`${base}/webchat/api/indexeddb/history`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  assert.equal(posted.status, 200)
+
+  // 回传文本来自 IndexedDB，且 source.from 标记为 indexeddb。
+  const ctx = await (await get(base, '/webchat/api/bridge/context')).json()
+  assert.equal(ctx.source.from, 'indexeddb')
+  assert.match(ctx.text, /来自 IndexedDB 的提问/)
+  const after = await (await get(base, '/webchat/api/bridge-state')).json()
+  assert.equal(after.indexeddbFresh, true)
+})
+
+test('单会话读取端点供 bridge 灌库', async (t) => {
+  const { server, base } = await start()
+  t.after(() => server.close())
+  // 无有效 id 时 400；正常返回 ok/messages 结构。
+  const bad = await get(base, '/webchat/api/session')
+  assert.equal(bad.status, 400)
+  const one = await (await get(base, '/webchat/api/session?id=nonexistent')).json()
+  assert.equal(one.ok, true)
+  assert.deepEqual(one.messages, [])
 })
 
 test('品牌图标 /webchat/brand-mark.svg 可访问', async (t) => {
@@ -59,6 +99,38 @@ test('未知 API 返回 JSON 404', async (t) => {
   const res = await get(base, '/webchat/api/does-not-exist')
   assert.equal(res.status, 404)
   assert.match(res.headers.get('content-type'), /application\/json/)
+})
+
+test('跨站请求读取历史被拒绝（P0-3 来源校验）', async (t) => {
+  const { server, base } = await start()
+  t.after(() => server.close())
+  // Origin 与 Host 不一致 → 403，绝不返回明文历史。
+  const res = await fetch(`${base}/webchat/api/bridge/context`, {
+    headers: { origin: 'https://evil.example' },
+  })
+  assert.equal(res.status, 403)
+  const body = await res.json()
+  assert.equal(body.ok, false)
+  assert.match(body.error, /cross-origin/)
+})
+
+test('cross-site 写入被拒绝（P0-3 来源校验）', async (t) => {
+  const { server, base } = await start()
+  t.after(() => server.close())
+  const res = await fetch(`${base}/webchat/api/import`, {
+    method: 'POST',
+    headers: { 'sec-fetch-site': 'cross-site' },
+    body: 'x',
+  })
+  assert.equal(res.status, 403)
+})
+
+test('无 Origin 的本机 CLI 请求放行（保留 curl 导入能力）', async (t) => {
+  const { server, base } = await start()
+  t.after(() => server.close())
+  // node fetch 默认不带 origin / sec-fetch-site，等价于本机 CLI。
+  const res = await get(base, '/webchat/api/bridge/context')
+  assert.equal(res.status, 200)
 })
 
 test('路径穿越被拦截', async (t) => {

@@ -15,6 +15,7 @@
  */
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createKernelServer } from './src/kernel-server.js'
 import { createInjectService } from './src/bridge.js'
 import { definition as presetDefinition } from './presets/chat-bridge/definition.js'
@@ -33,8 +34,10 @@ const RETRY_DELAY_MS = 500
  */
 export function apply(ctx, config = {}) {
   const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+  // Windows 上 import.meta.url.pathname 带前导 `/`（如 /G:/...），必须经 fileURLToPath。
+  const here = path.dirname(fileURLToPath(import.meta.url))
   const options = {
-    kernelDir: config.kernelDir || path.join(path.dirname(new URL(import.meta.url).pathname), 'kernel'),
+    kernelDir: config.kernelDir || path.join(here, 'kernel'),
     bridgeStrategy: config.bridgeStrategy === 'native' ? 'native' : 'snapshot',
     keepPluginTools: config.keepPluginTools !== false,
     home,
@@ -45,6 +48,8 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/webchat',
+    // 数据 API 含明文历史：显式要求宿主鉴权（默认也是 required，写明以防默认值漂移）。
+    auth: 'required',
     handler: (req, res) => kernel(req, res),
   }), 'chat-bridge.kernel-routes')
 

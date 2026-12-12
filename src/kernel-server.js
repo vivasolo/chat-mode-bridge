@@ -18,6 +18,7 @@ import { readContextSnapshot, toContextText } from '../kernel/reply-adapter.js'
 import { importArchive, checkArchiveFormat } from '../kernel/import-archive.js'
 import {
   saveSession, setActiveSession, readActiveHistory, listSessions, exportActive,
+  readSession, readActiveSessionId,
 } from '../kernel/history-store.js'
 
 /** 构建产物位置：随包分发的 chat-demo 前端（隐藏 iframe 运行，承载 IndexedDB）。 */
@@ -45,6 +46,28 @@ const json = (res, code, body) => {
   res.end(JSON.stringify(body))
 }
 
+/**
+ * 来源校验（纵深防御，P0-3）：历史是明文，API 不该被跨站页面读取/写入。
+ * 宿主 webServer 路由本身已声明 auth: 'required'（见 index.js），身份由 DSH 校验；
+ * 这里再挡一层浏览器跨站请求：
+ *   - Sec-Fetch-Site: cross-site → 拒绝；
+ *   - 带 Origin 时要求与 Host 同源；
+ *   - 无 Origin 的本机 CLI（curl / 用户手动导入）放行，保留离线导入能力。
+ */
+function isAllowedSource(req) {
+  const headers = req.headers || {}
+  if (headers['sec-fetch-site'] === 'cross-site') return false
+  const origin = headers.origin
+  if (!origin) return true
+  const host = headers.host
+  try {
+    const parsed = new URL(origin)
+    return !host || parsed.host.toLowerCase() === String(host).toLowerCase()
+  } catch {
+    return false
+  }
+}
+
 const readBody = (req) => new Promise((resolve, reject) => {
   const chunks = []
   req.on('data', (c) => chunks.push(c))
@@ -57,6 +80,9 @@ function isInside(base, target) {
   const root = base.endsWith('/') || base.endsWith('\\') ? base : `${base}${path.sep}`
   return target === base || target.startsWith(root)
 }
+
+/** 桥页面位置：极简同源 bridge（IndexedDB 承载 + 回写），替换 6.4M 的 chat-demo 前端。 */
+const BRIDGE_INDEX = fileURLToPath(new URL('../webview/bridge/index.html', import.meta.url))
 
 /** 托管静态产物：入口页注入引导脚本，其余按扩展名给 MIME。 */
 function sendFile(res, file, isIndex = false) {
@@ -81,8 +107,9 @@ function sendFile(res, file, isIndex = false) {
 function serveStatic(req, res, url, method) {
   if (method !== 'GET' && method !== 'HEAD') return false
   let rel = url.slice('/webchat'.length)
-  if (rel === '' || rel === '/') {
-    sendFile(res, path.join(DIST, 'index.html'), true)
+  if (rel === '' || rel === '/' || rel === '/bridge' || rel === '/bridge/') {
+    // 根路径与 bridge 路径都返回极简数据桥页面（IndexedDB 承载，不再是 6.4M 前端）。
+    sendFile(res, BRIDGE_INDEX)
     return true
   }
   if (rel === '/brand-mark.svg') {
@@ -128,15 +155,37 @@ export function createKernelServer(ctx, options) {
   const storeDir = options.storeDir || options.kernelDir
   const roundsFor = (opts) => readContextSnapshot({ ...opts, storeDir })
 
-  /** 回传读取：snapshot 快照序列化；native 保留原生 messages 结构（实验）。 */
+  // P0-1 补桥：浏览器 IndexedDB 回写来的 active 历史。优先用它，磁盘作兜底。
+  // 带时间戳，超过 TTL 视为陈旧自动回退磁盘（iframe 未加载 / 桥故障时不影响功能）。
+  const indexedDb = { messages: null, at: 0 }
+  const IDB_TTL_MS = 60_000
+
+  /** 回传读取：优先浏览器 IndexedDB 回写源，缺失/陈旧时回退 Node 磁盘。 */
   async function readContext({ strategy = 'snapshot', limit = 20 } = {}) {
-    const rounds = await roundsFor({ limit })
+    let rounds
+    let source = 'disk'
+    if (indexedDb.messages && Date.now() - indexedDb.at < IDB_TTL_MS) {
+      rounds = await readContextSnapshot({ history: indexedDb.messages, limit })
+      if (rounds && rounds.length > 0) source = 'indexeddb'
+    }
+    if (!rounds || rounds.length === 0) {
+      rounds = await roundsFor({ limit })
+    }
     if (!rounds || rounds.length === 0) return null
-    const base = { strategy, rounds: rounds.length, source: { kind: 'chat-bridge-history' } }
+    const base = { strategy, rounds: rounds.length, source: { kind: 'chat-bridge-history', from: source } }
     if (strategy === 'native') {
       return { ...base, messages: rounds, text: renderSnapshot(rounds) }
     }
     return { ...base, text: renderSnapshot(rounds) }
+  }
+
+  /** 供诊断：当前回传源与桥状态。 */
+  function bridgeState() {
+    return {
+      indexeddbFresh: !!(indexedDb.messages && Date.now() - indexedDb.at < IDB_TTL_MS),
+      indexeddbRounds: indexedDb.messages ? (indexedDb.messages.length / 2) : 0,
+      indexeddbAt: indexedDb.at,
+    }
   }
 
   /** 导入 ZIP → 本地历史库；返回会话数与消息数。 */
@@ -163,6 +212,12 @@ export function createKernelServer(ctx, options) {
     const url = (req.url || '/').split('?')[0]
     const method = req.method || 'GET'
 
+    // 所有数据 API 统一过来源校验；静态资源与引导页不受影响。
+    if (url.startsWith('/webchat/api/') && !isAllowedSource(req)) {
+      json(res, 403, { ok: false, error: 'forbidden: cross-origin' })
+      return
+    }
+
     if (url === '/webchat/api/bridge/context' && method === 'GET') {
       void readContext({ strategy: options.bridgeStrategy }).then(
         (result) => json(res, 200, result ?? { strategy: options.bridgeStrategy, rounds: 0, text: '' }),
@@ -188,6 +243,48 @@ export function createKernelServer(ctx, options) {
         (sessions) => json(res, 200, { ok: true, sessions }),
         (error) => json(res, 500, { ok: false, error: String(error) }),
       )
+      return
+    }
+    if (url === '/webchat/api/session' && method === 'GET') {
+      // 单会话读取：bridge 页面用它把磁盘会话灌进 IndexedDB。
+      const id = new URL(req.url || '/', 'http://localhost').searchParams.get('id')
+      if (!id) { json(res, 400, { ok: false, error: 'missing id' }); return }
+      void readSession(id, storeDir).then(
+        (messages) => json(res, 200, { ok: true, id, messages }),
+        (error) => json(res, 500, { ok: false, error: String(error) }),
+      )
+      return
+    }
+    if (url === '/webchat/api/active' && method === 'GET') {
+      void readActiveSessionId(storeDir).then(
+        (sessionId) => json(res, 200, { ok: true, sessionId }),
+        (error) => json(res, 500, { ok: false, error: String(error) }),
+      )
+      return
+    }
+    if (url === '/webchat/api/indexeddb/history' && method === 'POST') {
+      // bridge 页面把 IndexedDB 里的 active 历史回写进来；做结构校验防污染。
+      void readBody(req).then(
+        (body) => {
+          try {
+            const parsed = JSON.parse(body.toString('utf8'))
+            if (!Array.isArray(parsed.messages) || !parsed.sessionId) {
+              json(res, 400, { ok: false, error: 'invalid history payload' })
+              return
+            }
+            indexedDb.messages = parsed.messages
+            indexedDb.at = Date.now()
+            json(res, 200, { ok: true, messages: parsed.messages.length, sessionId: parsed.sessionId })
+          } catch (error) {
+            json(res, 400, { ok: false, error: String(error) })
+          }
+        },
+        (error) => json(res, 400, { ok: false, error: String(error) }),
+      )
+      return
+    }
+    if (url === '/webchat/api/bridge-state' && method === 'GET') {
+      json(res, 200, { ok: true, ...bridgeState() })
       return
     }
     if (url === '/webchat/api/active' && method === 'POST') {
@@ -232,5 +329,6 @@ export function createKernelServer(ctx, options) {
   handler.readContext = readContext
   handler.stats = stats
   handler.importZip = importZip
+  handler.bridgeState = bridgeState
   return handler
 }

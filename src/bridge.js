@@ -1,5 +1,5 @@
 /**
- * 回传桥接：把 chat-demo 浏览器内核里的网页历史，在 pre-step 阶段注入 DSH 请求。
+ * 回传桥接：把网页历史在 pre-step 阶段注入 DSH 请求。
  *
  * 依据：DSH 官方用 agent/pre-step 注入上下文（latest-reminder / session-reference /
  * agent-instructions 都走这里）。PreStepDecision 的 enter 分支带 messages: UserMessage[]，
@@ -7,19 +7,61 @@
  *
  * 注入对象只限「聊天（网页记忆）」模式的 agent。判定失败时一律放行原消息，
  * 保证工作模式行为与未装本插件时完全一致（作者的验收标准）。
+ *
+ * ⚠️ v0.1.4 诊断探针：P0-2（preset 实际字段）/ P1-4（messages 顺序）/ P1-5（重复注入）
+ *    三个问题都需要真机取证才能定修法。这里只加只读日志，不改判定与注入逻辑。
+ *    取证后按 config.diagnose=false 关闭。
  */
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+/**
+ * DSH 运行时的 createUserMessage；本地单测环境没有该宿主包，降级为等价最小实现。
+ * 真机仍走 DSH 官方实现，行为不变；测试只验证注入逻辑（role/content/source）。
+ */
+let createUserMessage
+try {
+  ({ createUserMessage } = await import('@deepseek-ai/dsh-llm'))
+} catch {
+  createUserMessage = (opts) => ({ role: 'user', ...opts })
+}
 
 const SOURCE_KIND = 'chat-bridge-history'
 
 /**
  * 判定一个 agent 是否处于聊天记忆模式。
- * preset id 写在 agent 的 preset 元数据里；名字以实际 DSH 版本的字段为准，
- * 这里同时兼容几种常见落点，取不到一律判 false（保守，绝不误注入工作模式）。
+ *
+ * ⚠️ 待真机确认（P0-2）：报告指出这三个候选字段都是猜测。
+ * DSH 源码显示真实落点很可能是 agent.meta.agentPreset 或
+ * ctx.get('agentPresets').presetForSession(agent.session)（官方 API）。
+ * 在诊断结果出来前不改判定，避免把"猜"换成另一种"猜"。
  */
 function isChatBridgeAgent(agent) {
   const marker = agent?.preset?.id ?? agent?.presetId ?? agent?.config?.preset
   return marker === 'chat-bridge'
+}
+
+/** 诊断日志：只在前若干轮打印，避免刷屏；config.diagnose=false 可彻底关闭。 */
+function makeDiag(ctx, enabled) {
+  let budget = enabled ? 8 : 0
+  return (label, data) => {
+    if (budget <= 0) return
+    budget -= 1
+    try {
+      ctx.logger?.info?.(`[chat-bridge:diag] ${label} ${JSON.stringify(data)}`)
+    } catch {
+      // 诊断绝不能影响主链路
+    }
+  }
+}
+
+/** 把消息压成可打印的摘要（只看 role / source.kind / 正文前 60 字）。 */
+function summarizeMessages(messages) {
+  return (Array.isArray(messages) ? messages : []).map((m) => {
+    let text = ''
+    if (typeof m?.content === 'string') text = m.content
+    else if (Array.isArray(m?.content)) {
+      text = m.content.map((b) => (typeof b?.text === 'string' ? b.text : '')).join('')
+    }
+    return { role: m?.role, kind: m?.source?.kind, text: text.slice(0, 60) }
+  })
 }
 
 /**
@@ -46,6 +88,7 @@ function historyMessage(text, meta = {}) {
  */
 export function createInjectService(ctx, options, kernel) {
   const state = { lastError: null, injectedCount: 0 }
+  const diag = makeDiag(ctx, options.diagnose !== false)
 
   /**
    * pre-step listener：先走 next() 拿到原决策，再决定是否追加网页历史。
@@ -54,21 +97,50 @@ export function createInjectService(ctx, options, kernel) {
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
     const decision = await next()
     if (decision.kind === 'reject' || signal.aborted) return decision
+
+    // P0-2 取证：把 agent 上所有可能的 preset 落点原样打印（只读，不参与判定）。
+    let officialPreset = null
+    try {
+      officialPreset = ctx.get?.('agentPresets')?.presetForSession?.(agent?.session) ?? null
+    } catch { /* 注册表未就绪 */ }
+    diag('agent-preset-fields', {
+      keys: Object.keys(agent ?? {}),
+      'preset.id': agent?.preset?.id ?? null,
+      presetId: agent?.presetId ?? null,
+      'config.preset': agent?.config?.preset ?? null,
+      'meta.agentPreset': agent?.meta?.agentPreset ?? null,
+      officialPresetForSession: officialPreset,
+      judgedHit: isChatBridgeAgent(agent),
+    })
+
     if (!isChatBridgeAgent(agent)) return decision
 
     try {
+      // P1-4 取证：注入前 decision.messages 的实际顺序（最后一条是否本轮用户输入）。
+      diag('messages-before', summarizeMessages(decision.messages))
+
       const context = await kernel.readContext({
         strategy: options.bridgeStrategy,
         limit: options.contextRounds ?? 20,
       })
-      if (!context || !context.text) return decision
+      if (!context || !context.text) {
+        diag('context-empty', { rounds: context?.rounds ?? 0 })
+        return decision
+      }
       const injected = historyMessage(context.text, {
         source: context.source,
         rounds: context.rounds,
       })
       state.injectedCount += 1
       state.lastError = null
+
+      // P1-5 取证：本轮 decision.messages 里已有的同源快照条数（>0 即重复注入）。
+      const existingSnapshots = summarizeMessages(decision.messages)
+        .filter((m) => m.kind === SOURCE_KIND).length
+      diag('inject', { rounds: context.rounds, existingSnapshots, injectedCount: state.injectedCount })
+
       // 快照放在用户消息之后、模型调用之前；prepend listener 保证顺序在其它上下文之前。
+      // ⚠️ 位置是否正确由 P1-4 真机结果决定，此处暂不改。
       return { ...decision, messages: decision.messages.concat(injected) }
     } catch (error) {
       state.lastError = error instanceof Error ? error.message : String(error)

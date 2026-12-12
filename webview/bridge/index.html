@@ -1,0 +1,117 @@
+<!doctype html>
+<!--
+  极简同源数据桥（P0-1 补桥）：替换 6.4M 的 chat-demo 前端。
+  职责只有两件，让隐藏 iframe 不再是空壳：
+    1) 轮询 Node 内核的会话列表，把每个会话写进浏览器 IndexedDB（真实承载）；
+    2) 从 IndexedDB 读 active 会话，POST 回 Node 作为回传优先源。
+  IndexedDB schema 沿用 chat-demo 的 chat-mode-bridge DB v11（sessions store, keyPath id）。
+  任何一步失败都静默跳过——Node 侧有磁盘兜底，桥故障不阻断回传。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>chat-demo data kernel</title>
+<style>html,body{margin:0;background:#000;color:#fff;font:12px sans-serif}</style>
+</head>
+<body>
+<script>
+(function () {
+  'use strict'
+  var DB = 'chat-mode-bridge'
+  var VER = 11
+  var STORE = 'sessions'
+  var TIMEOUT = 3000
+  var db = null
+  var lastReport = null
+
+  function openDb() {
+    return new Promise(function (resolve, reject) {
+      var req = indexedDB.open(DB, VER)
+      req.onupgradeneeded = function () {
+        var d = req.result
+        if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE, { keyPath: 'id' })
+      }
+      req.onsuccess = function () { resolve(req.result) }
+      req.onerror = function () { reject(req.error) }
+    })
+  }
+
+  function get(store, mode, fn) {
+    return new Promise(function (resolve, reject) {
+      var tx = db.transaction(STORE, mode)
+      var req = fn(tx.objectStore(STORE))
+      req.onsuccess = function () { resolve(req.result) }
+      req.onerror = function () { reject(req.error) }
+      tx.oncomplete = function () {}
+    })
+  }
+
+  function putSession(record) {
+    return get('readwrite', function (os) { return os.put(record) })
+  }
+  function readSession(id) {
+    return get('readonly', function (os) { return os.get(id) })
+  }
+
+  function api(path, opts) {
+    return fetch(path, opts).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status)
+      return r.json()
+    })
+  }
+
+  function report(state) {
+    lastReport = state
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ source: 'chat-bridge-kernel', state: state }, location.origin)
+      }
+    } catch (e) {}
+  }
+
+  function sync() {
+    if (!db) return
+    // 1) Node 磁盘 → IndexedDB：把每个会话写进浏览器库。
+    api('/webchat/api/sessions').then(function (data) {
+      var ids = Array.isArray(data.sessions) ? data.sessions : []
+      return Promise.all(ids.map(function (id) {
+        return api('/webchat/api/session?id=' + encodeURIComponent(id)).then(function (one) {
+          if (!one.ok || !Array.isArray(one.messages)) return null
+          return putSession({ id: id, messages: one.messages, updatedAt: Date.now() })
+        })
+      })).then(function () { return ids.length })
+    }).then(function (count) {
+      // 2) IndexedDB → Node：把 active 会话的历史回写为回传优先源。
+      return api('/webchat/api/active').then(function (active) {
+        var id = active && active.sessionId
+        if (!id) return { sessions: count, active: null }
+        return readSession(id).then(function (record) {
+          if (!record || !Array.isArray(record.messages)) return { sessions: count, active: id, posted: false }
+          return api('/webchat/api/indexeddb/history', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId: id, messages: record.messages }),
+          }).then(function () { return { sessions: count, active: id, posted: true } })
+        })
+      })
+    }).then(function (state) {
+      report({ ok: true, sessions: state.sessions, active: state.active, posted: !!state.posted })
+    }).catch(function (err) {
+      report({ ok: false, error: String(err && err.message || err) })
+    })
+  }
+
+  openDb().then(function (d) {
+    db = d
+    sync()
+    setInterval(sync, TIMEOUT)
+  }).catch(function (err) {
+    report({ ok: false, error: 'indexeddb: ' + String(err && err.message || err) })
+  })
+
+  // 供宿主从父窗口读取最近一次桥状态（诊断用）。
+  window.__chatBridgeKernel = function () { return lastReport }
+}())
+</script>
+</body>
+</html>
