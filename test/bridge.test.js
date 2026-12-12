@@ -41,15 +41,36 @@ test('判定失败（非 chat-bridge agent）放行原消息，零注入', async
   assert.equal(svc.state.injectedCount, 0)
 })
 
-test('判定命中时注入一条带来源标记的快照', async () => {
+test('判定命中时注入一条带来源标记的快照，且插到本轮用户消息之前', async () => {
   const ctx = makeCtx()
   const kernel = { readContext: async () => ({ text: '<chat-demo-history>...</>', rounds: 3, source: { kind: 'chat-bridge-history' } }), stats: async () => ({}) }
   const svc = createInjectService(ctx, { diagnose: true, bridgeStrategy: 'snapshot' }, kernel)
-  const original = { kind: 'enter', messages: [msg('本轮问题')] }
+  const original = { kind: 'enter', messages: [msg('本轮问题', 'user')] }
   const out = await ctx.listeners[0]({ agent: { presetId: 'chat-bridge' }, signal: { aborted: false } }, async () => original)
   assert.equal(out.messages.length, 2)
-  assert.equal(out.messages[1].source.kind, 'chat-bridge-history')
+  assert.equal(out.messages[0].source.kind, 'chat-bridge-history', '历史须在本轮用户消息之前')
+  assert.equal(out.messages[1].source.kind, 'user')
   assert.equal(svc.state.injectedCount, 1)
+})
+
+test('P1-4 真机三条顺序：快照插到 user 之前，不打扰 meow-memory 与 runtime-context', async () => {
+  const ctx = makeCtx({ presetForSession: () => 'chat-bridge' })
+  const kernel = { readContext: async () => ({ text: '<history>', rounds: 2 }), stats: async () => ({}) }
+  createInjectService(ctx, { diagnose: true }, kernel)
+  // 复刻 v0.1.7 diagnostic.log 15:16:46 的真机形状
+  const original = {
+    kind: 'enter',
+    messages: [
+      msg('===== 长期记忆 =====', 'plugin:meow-memory'),
+      msg('希望你一切都好', 'user'),
+      msg('<system-reminder>', 'runtime-context'),
+    ],
+  }
+  const out = await ctx.listeners[0]({ agent: {}, signal: { aborted: false } }, async () => original)
+  const kinds = out.messages.map((m) => m.source?.kind)
+  assert.deepEqual(kinds, ['plugin:meow-memory', 'chat-bridge-history', 'user', 'runtime-context'],
+    '快照须紧邻本轮用户输入之前，且 meow-memory/runtime-context 相对顺序不变')
+  assert.match(ctx.logs.join('\n'), /"kind":"user"[^}]*"text":"希望你一切都好"/, 'messages-before 须如实记录真机顺序')
 })
 
 test('P0-2 真机场景：agent 四个字段全 null，官方 API presetForSession 返回字符串时命中注入', async () => {
@@ -60,10 +81,10 @@ test('P0-2 真机场景：agent 四个字段全 null，官方 API presetForSessi
   const kernel = { readContext: async () => ({ text: '<history>', rounds: 2 }), stats: async () => ({}) }
   const svc = createInjectService(ctx, { diagnose: true }, kernel)
   const agent = { session: {}, preset: {}, config: {}, meta: {} }
-  const original = { kind: 'enter', messages: [msg('本轮问题')] }
+  const original = { kind: 'enter', messages: [msg('本轮问题', 'user')] }
   const out = await ctx.listeners[0]({ agent, signal: { aborted: false } }, async () => original)
   assert.equal(out.messages.length, 2, '官方 API 命中必须注入，不能因 agent 字段全 null 而放行')
-  assert.equal(out.messages[1].source.kind, 'chat-bridge-history')
+  assert.equal(out.messages[0].source.kind, 'chat-bridge-history')
   assert.equal(svc.state.injectedCount, 1)
   assert.match(ctx.logs.join('\n'), /"judgedHit":true/, '诊断须记录命中')
 })

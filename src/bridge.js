@@ -98,6 +98,28 @@ function summarizeMessages(messages) {
 }
 
 /**
+ * P1-4 真机修复（v0.1.7 取证）：把历史快照插到「本轮用户消息之前」作为前情。
+ *
+ * 真机 messages-before 形状（v0.1.7 diagnostic.log 15:16:46）：
+ *   [ {kind:'plugin:meow-memory'}, {kind:'user', text:本轮输入}, {kind:'runtime-context'} ]
+ *   —— 本轮用户消息不是最后一条，后面还跟着 runtime-context；无脑 concat 到尾部
+ *   会把历史放到运行时上下文之后，失去「前情」作用。
+ * 识别锚点：最后一条 DSH 原生用户消息（source.kind === 'user'，或 role=user 且无 kind）。
+ * 找不到锚点时退回追加到尾部（安全兜底，不改变消息条数）。
+ */
+function insertHistoryBeforeUserTurn(messages, injected) {
+  const list = Array.isArray(messages) ? messages.slice() : []
+  let at = -1
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const m = list[i]
+    const isUserTurn = m?.source?.kind === 'user' || (m?.role === 'user' && !m?.source?.kind)
+    if (isUserTurn) { at = i; break }
+  }
+  list.splice(at >= 0 ? at : list.length, 0, injected)
+  return list
+}
+
+/**
  * 把回传 API 产出的快照渲染成一条带来源标记的用户消息。
  * source.kind 让去重与审计可识别；form: 'snapshot' 与 DSH 原生快照语义一致。
  */
@@ -176,9 +198,11 @@ export function createInjectService(ctx, options, kernel) {
         .filter((m) => m.kind === SOURCE_KIND).length
       diag('inject', { rounds: context.rounds, existingSnapshots, injectedCount: state.injectedCount })
 
-      // 快照放在用户消息之后、模型调用之前；prepend listener 保证顺序在其它上下文之前。
-      // ⚠️ 位置是否正确由 P1-4 真机结果决定，此处暂不改。
-      return { ...decision, messages: decision.messages.concat(injected) }
+      // P1-4 取证后（v0.1.7）：快照插到本轮用户消息之前作为前情，不再无脑追加到尾部。
+      diag('messages-after', summarizeMessages(
+        insertHistoryBeforeUserTurn(decision.messages, injected),
+      ))
+      return { ...decision, messages: insertHistoryBeforeUserTurn(decision.messages, injected) }
     } catch (error) {
       state.lastError = error instanceof Error ? error.message : String(error)
       return decision
