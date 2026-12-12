@@ -16,6 +16,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createKernelServer } from './src/kernel-server.js'
 import { createInjectService } from './src/bridge.js'
+import { definition as presetDefinition } from './presets/chat-bridge/definition.js'
 
 export const name = 'chat-mode-bridge'
 export const inject = ['webServer', 'agents']
@@ -42,7 +43,32 @@ export function apply(ctx, config = {}) {
     handler: (req, res) => kernel(req, res),
   }), 'chat-bridge.kernel-routes')
 
-  // 2) 回传桥接服务：注册到 ctx，供 preset 里的 chat-bridge-inject 插件取用。
-  //    pre-step listener 只对「聊天（网页记忆）」模式的 agent 生效（见 src/bridge.js 的模式判定）。
+  // 2) 回传桥接服务：全局 pre-step listener，按 agent 的 preset id 判定是否注入。
+  //    工作模式（preset != chat-bridge）一律放行原消息，行为与未装本插件时一致。
   ctx.provide('chatBridge', createInjectService(ctx, options, kernel))
+
+  // 3) 注册「聊天（网页记忆）」preset。
+  //    普通 npm 插件必须在宿主代码里调用 ctx.agentPresets.register()；
+  //    cordis.patch.yml 里写 agent-preset 那行只对 bundle 有效，对 npm 插件无效。
+  //    注册表可能比本插件晚出现，用 inject 兜底；dispose 由本插件持有，卸载时注销。
+  let disposePreset
+  const declarePreset = async () => {
+    if (disposePreset) return
+    let registry
+    try {
+      registry = ctx.get('agentPresets')
+    } catch {
+      return // 该部署没有 preset 注册表，静默跳过，不影响其它功能
+    }
+    if (!registry || typeof registry.register !== 'function') return
+    try {
+      const dispose = await registry.register(presetDefinition)
+      if (typeof dispose === 'function') disposePreset = dispose
+      ctx.logger?.info?.(`chat-mode-bridge: preset "${presetDefinition.id}" declared — 选择「${presetDefinition.name}」开始聊天记忆模式`)
+    } catch (error) {
+      ctx.logger?.warn?.(`chat-mode-bridge: preset 注册失败: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  try { ctx.inject(['agentPresets'], () => { void declarePreset() }) } catch { void declarePreset() }
+  ctx.effect(() => () => { if (typeof disposePreset === 'function') disposePreset() }, 'chat-bridge.preset-dispose')
 }

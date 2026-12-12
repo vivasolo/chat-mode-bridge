@@ -1,6 +1,6 @@
 {
   "name": "chat-mode-bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "把 chat-demo 的数据内核（IndexedDB + ZIP 导入器 + 历史回传 API）作为后台常驻层，通过 DSH 工作模式切换在「聊天（网页记忆）」与原生工作模式之间切换。UI 套壳不显示，数据层原样保留。",
   "license": "MIT",
@@ -22,6 +22,7 @@
     "cordis.patch.yml",
     "src",
     "kernel",
+    "presets",
     "webview/dist",
     "webview/brand-mark.svg",
     "docs",
