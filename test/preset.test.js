@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { definition, PRESET_ID } from '../presets/chat-bridge/definition.js'
+import { definition, definitionTiers, PRESET_ID } from '../presets/chat-bridge/definition.js'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 
@@ -50,7 +50,25 @@ test('index.js 用轮询软注册，且先 list() 去重', async () => {
   assert.match(indexSrc, /export const inject = \['webServer'\]/)
   assert.match(indexSrc, /ctx\.get\?\.\('agentPresets'\)/)
   assert.match(indexSrc, /reg\.list\(\)/)
-  assert.match(indexSrc, /reg\.register\(presetDefinition\)/)
+  assert.match(indexSrc, /definitionTiers/)
   assert.match(indexSrc, /RETRY_LIMIT/)
   assert.ok(!indexSrc.includes("ctx.inject(['agentPresets']"), '不要再用未被本机验证的 inject 子插件写法')
+})
+
+test('三级组成逐级降级，末级空树保底且 id 一致', () => {
+  assert.equal(definitionTiers.length, 3)
+  assert.ok(definitionTiers[0].plugins.length > definitionTiers[1].plugins.length)
+  assert.ok(definitionTiers[1].plugins.length > definitionTiers[2].plugins.length)
+  assert.equal(definitionTiers[2].plugins.length, 0, '空树 mount 不会 broken，是模式出现的保底')
+  for (const tier of definitionTiers) {
+    assert.equal(tier.id, PRESET_ID, '每级 id 必须一致，否则 resolve 查不到')
+    assert.equal(typeof tier.name, 'string')
+  }
+})
+
+test('注册后必须调 resolve() 自检 broken（否则 broken preset 被 UI 过滤却以为成功）', async () => {
+  const indexSrc = await fs.readFile(path.join(root, 'index.js'), 'utf-8')
+  assert.match(indexSrc, /reg\.resolve\(/)
+  assert.match(indexSrc, /state\?\.broken/)
+  assert.match(indexSrc, /await dispose\?\.\(\)/, 'broken 时必须释放再降级，否则 Duplicate')
 })

@@ -2,7 +2,7 @@
 
 把 chat-demo 的**数据内核**变成 DSH 的后台常驻层，通过工作模式切换在「聊天（网页记忆）」与原生工作模式之间切换。网页 UI 套壳不显示，数据层原样保留。
 
-> 状态：**v0.1.4**（代码修复完成，待安装验证）。`npm test` **24/24 通过**。仓库 `https://github.com/vivasolo/chat-mode-bridge`。本版按代码审查交叉验证修两项不依赖真机的缺陷：**P0-1** 补桥——用极简 `webview/bridge/` 页面替换 6.4M chat-demo 前端，让隐藏 iframe 的 IndexedDB 真实承载会话并回写为回传优先源（磁盘兜底）；**P0-3** 数据 API 加来源校验（跨站 403）+ webServer 显式 `auth: required`。同时按用户要求为 **P0-2 / P1-4 / P1-5** 加只读诊断探针（不改判定/注入逻辑），待真机取证后再定修法。v0.1.3 的 preset 软注册写法保留。目录在 `G:/WorkBuddy/2026-12-12-11-57-48/chat-mode-bridge`。遵守护栏：不动 DSH 本体与已装插件、不动情感记忆库。
+> 状态：**v0.1.5**（代码修复完成，待安装验证）。`npm test` **42/42 通过**。仓库 `https://github.com/vivasolo/chat-mode-bridge`。v0.1.4 修 P0-1 补桥（IndexedDB 真实承载）、P0-3 数据 API 鉴权，并为 P0-2/P1-4/P1-5 加只读诊断探针。v0.1.5 继续修三项：**模式不出现真根因**——`register()` 对 mount 失败不抛错、只写 `record.broken`、UI 过滤 broken，故注册后调 `resolve()` 自检并「完整→精简→空树」逐级降级（空树保底，模式必现，broken 原因写日志）；**P1-6** 历史库默认改到 `<DSH_HOME>/chat-mode-bridge/history`（不再随插件升级丢失），旧 `.history` 自动迁移；**P1-7** ZIP 解压加四道限额（输入 128MB / 条目 4096 / 单条 64MB / 累计 256MB / 压缩比 500）防 bomb。目录在 `G:/WorkBuddy/2026-12-12-11-57-48/chat-mode-bridge`。遵守护栏：不动 DSH 本体与已装插件、不动情感记忆库。
 >
 > ⚠️ 架构诚实说明：磁盘 JSONL 与浏览器 IndexedDB 是**两份存储**，由 bridge 页面同步；pre-step 优先读 IndexedDB 回写源、故障回退磁盘。旧版 README 称「数据只在浏览器层」不准确，见 `docs/architecture.md`。
 
@@ -21,7 +21,7 @@
 | 层 | 做什么 | 位置 |
 |---|---|---|
 | ZIP 导入器 / 解析器 | fflate 解压 + v3 schema + 分支线性化 | `kernel/import-archive.js`、`schema.js`、`to-local.js` |
-| 磁盘历史库（兜底） | 明文 JSONL 会话 + active 指针 | `kernel/.history/` |
+| 磁盘历史库（兜底） | 明文 JSONL 会话 + active 指针 | `<DSH_HOME>/chat-mode-bridge/history/`（旧 `.history` 自动迁移） |
 | 浏览器数据内核 | IndexedDB（chat-mode-bridge v11）+ 轮询灌库 + 回写 | `webview/bridge/index.html`（隐藏 iframe `/webchat/`） |
 | 回传桥接 | pre-step 注入网页历史快照 | `src/bridge.js`、`src/kernel-server.js` |
 | 模式切换 | 注册新 preset `chat-bridge` | `presets/chat-bridge/definition.js` + `index.js` 的 `register()` |
@@ -32,7 +32,7 @@
 - 新建会话 → 模式选择器选「聊天（网页记忆）」→ 走精简提示词 + 保留插件工具 + 回传桥接。
 - 不选 → DSH 原生工作模式，行为与未安装本插件完全一致。
 - 聊天模式下，billion-context、meow-memory 等**已装插件工具照常可用**（`keepPluginTools: true`，profile 全局注入不受 preset 影响）。
-- ⚠️ 连续三版「模式不出现」的教训：**v0.1.0** patch preset 里带了不存在的 `chat-mode-bridge/inject` 行，mount 失败 → broken 被 UI 过滤；**v0.1.1** 纯代码 register + `ctx.inject(['agentPresets'])` 未走通；**v0.1.2** 恢复 patch 声明，真机日志给出 `cross-layer duplicate loader names`，声明行被官方层遮蔽。**v0.1.3** 起 patch 只留插件本体，preset 走已验证的轮询软注册（见 `test/preset.test.js` 回归测试）。
+- ⚠️ 连续多版「模式不出现」的教训链：**v0.1.0** patch preset 带不存在的 `chat-mode-bridge/inject` 行→broken 被 UI 过滤；**v0.1.1** 纯代码 register + `ctx.inject(['agentPresets'])` 未走通；**v0.1.2** 恢复 patch 声明→真机日志 `cross-layer duplicate loader names` 声明行被遮蔽；**v0.1.3/v0.1.4** 轮询软注册但仍不出现。**真根因（v0.1.5 查明）**：DSH 的 `register()` 对 mount 失败**不抛错**，只写 `record.broken`，UI 过滤 broken，而我们从不查 `resolve()`，所以日志显示"已注册"却看不到模式。v0.1.5 改为注册后 `resolve()` 自检，broken 就释放并「完整→精简→空树」逐级降级，末级空树 mount 永不 broken，保证模式出现；每级 broken 原因写进日志供排查（见 `test/preset-registration.test.js` 行为测试）。
 
 ## 记忆与冲突（要点）
 
@@ -77,7 +77,7 @@ chat-mode-bridge/
 
 ```bash
 npm install   # 已装 fflate
-npm test      # 24/24 通过（端到端 + 静态服务 + 桥接行为 + preset 注册 + 安全）
+npm test      # 42/42 通过（端到端 + 静态服务 + 桥接行为 + preset 注册/降级 + 安全 + 历史库迁移 + ZIP bomb）
 ```
 
 ## 待真机取证（v0.1.4 诊断探针）

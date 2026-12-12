@@ -7,7 +7,8 @@
  *   - active.json 记录当前聊天模式回传哪个会话（最近导入的，或显式切换的）。
  *   - 只读回传，不写回 DSH 会话、不碰情感记忆库。
  *
- * 默认目录：<plugin>/kernel/.history/，可用 storeDir 覆盖（护栏：产物在 G 盘）。
+ * 默认目录：<DSH_HOME>/chat-mode-bridge/history/（P1-6：不随插件升级丢失）；
+ * 旧版 <plugin>/kernel/.history/ 会在启动时自动迁移过来。可用 storeDir / CHAT_BRIDGE_STORE 覆盖。
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -15,8 +16,32 @@ import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const DEFAULT_STORE = path.join(HERE, '.history')
+/** v0.1.0~v0.1.4 的错误位置（插件安装目录）——升级会清空，仅用于迁移读取。 */
+const LEGACY_STORE = path.join(HERE, '.history')
+/** P1-6：历史库落到 DSH_HOME，不随插件升级/重装丢失；可用 CHAT_BRIDGE_STORE 覆盖。 */
+const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+const DEFAULT_STORE = path.join(DSH_HOME, 'chat-mode-bridge', 'history')
 const ACTIVE_FILE = 'active.json'
+
+/**
+ * 把旧插件目录 .history 迁到新 DSH_HOME 路径（幂等）。
+ * 仅当新库没有 active.json 且旧库有时才复制，避免覆盖用户升级后的新数据。
+ */
+export async function migrateLegacyHistory(targetDir, fromDir = LEGACY_STORE) {
+  const target = storeRoot(targetDir)
+  try {
+    await fs.access(path.join(target, ACTIVE_FILE))
+    return { migrated: false, reason: 'target-exists' }
+  } catch { /* 新库还没有数据 */ }
+  try {
+    await fs.access(path.join(fromDir, ACTIVE_FILE))
+  } catch {
+    return { migrated: false, reason: 'no-legacy' }
+  }
+  await fs.mkdir(target, { recursive: true })
+  await fs.cp(fromDir, target, { recursive: true, force: false })
+  return { migrated: true, from: fromDir, to: target }
+}
 
 const safeId = (id) => {
   const value = String(id)
@@ -131,4 +156,4 @@ export async function exportActive(storeDir) {
   }
 }
 
-export { DEFAULT_STORE }
+export { DEFAULT_STORE, LEGACY_STORE }

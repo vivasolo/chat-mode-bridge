@@ -18,7 +18,7 @@ import { readContextSnapshot, toContextText } from '../kernel/reply-adapter.js'
 import { importArchive, checkArchiveFormat } from '../kernel/import-archive.js'
 import {
   saveSession, setActiveSession, readActiveHistory, listSessions, exportActive,
-  readSession, readActiveSessionId,
+  readSession, readActiveSessionId, migrateLegacyHistory,
 } from '../kernel/history-store.js'
 
 /** 构建产物位置：随包分发的 chat-demo 前端（隐藏 iframe 运行，承载 IndexedDB）。 */
@@ -152,7 +152,13 @@ export function renderSnapshot(rounds) {
  * @returns {{ (req, res): void, readContext: Function, stats: Function, importZip: Function }}
  */
 export function createKernelServer(ctx, options) {
-  const storeDir = options.storeDir || options.kernelDir
+  // P1-6：默认历史库落到 DSH_HOME，不随插件升级丢失；显式 storeDir 优先（测试/自定义）。
+  const storeDir = options.storeDir
+    || (options.home ? path.join(options.home, 'chat-mode-bridge', 'history') : options.kernelDir)
+  // 一次性迁移旧插件目录的数据（幂等，不覆盖新库）。
+  void migrateLegacyHistory(storeDir).then((result) => {
+    if (result.migrated) ctx.logger?.info?.(`chat-mode-bridge: 历史库已从 ${result.from} 迁移到 ${result.to}`)
+  }, () => { /* 迁移失败不阻断启动 */ })
   const roundsFor = (opts) => readContextSnapshot({ ...opts, storeDir })
 
   // P0-1 补桥：浏览器 IndexedDB 回写来的 active 历史。优先用它，磁盘作兜底。

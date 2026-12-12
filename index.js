@@ -18,7 +18,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createKernelServer } from './src/kernel-server.js'
 import { createInjectService } from './src/bridge.js'
-import { definition as presetDefinition } from './presets/chat-bridge/definition.js'
+import { definition as presetDefinition, definitionTiers } from './presets/chat-bridge/definition.js'
 
 export const name = 'chat-mode-bridge'
 export const inject = ['webServer']
@@ -89,14 +89,45 @@ export function apply(ctx, config = {}) {
     try {
       if (typeof reg.list === 'function') {
         const existing = await reg.list()
-        if (existing.some((preset) => preset?.id === presetDefinition.id)) {
-          ctx.logger?.info?.(`chat-mode-bridge: preset "${presetDefinition.id}" 已存在，跳过重复注册`)
+        const found = existing.find((p) => p?.id === presetDefinition.id)
+        if (found) {
+          // 存在但 broken 时不能直接重注（会 Duplicate）；诊断日志给出原因，
+          // 让用户知道是宿主残留，需重启 DSH。可用则视为已注册成功。
+          ctx.logger?.info?.(`chat-mode-bridge: preset "${presetDefinition.id}" 已存在${found.broken ? `（broken: ${found.broken}）` : ''}，跳过重复注册`)
           return
         }
       }
-      release = await reg.register(presetDefinition)
-      if (stopped) { await release?.(); release = undefined; return }
-      ctx.logger?.info?.(`chat-mode-bridge: 已注册预设 ${presetDefinition.id}（${presetDefinition.name}）`)
+      // 逐级注册 + resolve 自检：register() 对 mount 失败不抛错，只写 record.broken，
+      // UI 会过滤 broken preset（这正是 v0.1.0~v0.1.3 模式「注册成功却不出现」的根因）。
+      for (const candidate of definitionTiers) {
+        let dispose
+        try {
+          dispose = await reg.register(candidate)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          ctx.logger?.warn?.(`chat-mode-bridge: 组成注册失败 ${message}`)
+          if (/already|duplicate/i.test(message)) return
+          continue // 这一级 mount 抛错，试下一级
+        }
+        if (stopped) { await dispose?.(); return }
+
+        let broken
+        try {
+          const state = typeof reg.resolve === 'function' ? await reg.resolve(candidate.id) : null
+          broken = state?.broken
+        } catch (error) {
+          broken = error instanceof Error ? error.message : String(error)
+        }
+        if (broken) {
+          ctx.logger?.warn?.(`chat-mode-bridge: 组成（${candidate.plugins.length} 行）unusable: ${broken}；释放并降级`)
+          await dispose?.()
+          continue
+        }
+        release = dispose
+        ctx.logger?.info?.(`chat-mode-bridge: 已注册预设 ${candidate.id}（${candidate.name}，${candidate.plugins.length} 行组成）`)
+        return
+      }
+      ctx.logger?.warn?.(`chat-mode-bridge: 所有组成均不可用，预设未注册`)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       ctx.logger?.warn?.(`chat-mode-bridge: preset 注册失败 ${message}`)

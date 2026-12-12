@@ -20,37 +20,47 @@
  */
 
 export const PRESET_ID = 'chat-bridge'
+const NAME = '聊天（网页记忆）'
+const DESCRIPTION = '精简提示词、保留插件工具；回传网页版历史原话，接续网页版对话的参与感。'
+const ORDER = 9
 
-export const definition = {
-  id: PRESET_ID,
-  name: '聊天（网页记忆）',
-  description: '精简提示词、保留插件工具；回传网页版历史原话，接续网页版对话的参与感。',
-  order: 9,
-  plugins: [
-    {
-      id: 'persona',
-      name: '@deepseek-ai/dsh-persona',
-      config: {
-        prefix: '该助手为DeepSeek，由深度求索公司创造。',
-        complete: true,
-        includeRuntimeContext: false,
-      },
-    },
-    { id: 'latest-reminder', name: '@deepseek-ai/dsh-latest-reminder' },
-    {
-      id: 'tool-web',
-      name: '@deepseek-ai/dsh-tool-web',
-      config: { fetch: true, searchTimeoutMs: 60000 },
-    },
-    {
-      id: 'compaction',
-      name: 'cordis:group',
-      group: true,
-      isolate: { compaction: true },
-      config: [
-        { id: 'compaction-basic', name: '@deepseek-ai/dsh-compaction-basic' },
-        { id: 'command-compact', name: '@deepseek-ai/dsh-command-compact' },
-      ],
-    },
+const PERSONA = {
+  id: 'persona',
+  name: '@deepseek-ai/dsh-persona',
+  config: {
+    prefix: '该助手为DeepSeek，由深度求索公司创造。',
+    complete: true,
+    includeRuntimeContext: false,
+  },
+}
+const REMINDER = { id: 'latest-reminder', name: '@deepseek-ai/dsh-latest-reminder' }
+const WEB = {
+  id: 'tool-web',
+  name: '@deepseek-ai/dsh-tool-web',
+  config: { fetch: true, searchTimeoutMs: 60000 },
+}
+const COMPACTION = {
+  id: 'compaction',
+  name: 'cordis:group',
+  group: true,
+  isolate: { compaction: true },
+  config: [
+    { id: 'compaction-basic', name: '@deepseek-ai/dsh-compaction-basic' },
+    { id: 'command-compact', name: '@deepseek-ai/dsh-command-compact' },
   ],
 }
+
+/**
+ * 三级组成：注册表 mount 失败不抛错，只写 record.broken，UI 会过滤 broken preset。
+ * 所以按「完整 → 精简 → 空树」逐级注册，每级注册后由 index.js 调 resolve() 自检，
+ * broken 就释放并降级。空树（plugins: []）不会 broken，是模式一定出现的保底。
+ * 回传注入是全局 pre-step listener，不依赖这里的任何插件行，降级不影响记忆回传。
+ */
+export const definitionTiers = [
+  { id: PRESET_ID, name: NAME, description: DESCRIPTION, order: ORDER, plugins: [PERSONA, REMINDER, WEB, COMPACTION] },
+  { id: PRESET_ID, name: NAME, description: DESCRIPTION + '（兼容组成）', order: ORDER, plugins: [PERSONA, REMINDER] },
+  { id: PRESET_ID, name: NAME, description: DESCRIPTION + '（最小组成；记忆回传仍可用）', order: ORDER, plugins: [] },
+]
+
+/** 默认（完整）定义，供测试与外部引用。 */
+export const definition = definitionTiers[0]

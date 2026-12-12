@@ -17,6 +17,43 @@ const MANIFEST_PATH = 'manifest.json'
 const INDEX_PATH = 'chat_session_index.json'
 const SESSION_RE = /^chat_sessions\/([^/]+)\.json$/
 
+// P1-7：ZIP bomb 防护。聊天导出通常 < 20MB，这里给足余量但设硬上限。
+const MAX_INPUT_BYTES = 128 * 1024 * 1024      // 压缩文件本身 128MB
+const MAX_ENTRIES = 4096                       // 条目数
+const MAX_ENTRY_UNCOMPRESSED = 64 * 1024 * 1024 // 单条解压后 64MB
+const MAX_TOTAL_UNCOMPRESSED = 256 * 1024 * 1024 // 累计解压后 256MB
+const MAX_RATIO = 500                          // 单条压缩比（解压后/压缩后），小文件豁免
+
+/**
+ * 带限额的解压：filter 在 fflate 解压每个条目前调用，先审 originalSize 再放行。
+ * 超限直接抛错（filter 抛错会被 unzipSync 向外传播），避免 OOM 拖垮宿主进程。
+ */
+function guardedUnzip(bytes) {
+  if (bytes.length > MAX_INPUT_BYTES) throw new Error('backupTooLarge: 归档体积超过上限')
+  let entries = 0
+  let total = 0
+  try {
+    return unzipSync(bytes, {
+      filter(file) {
+        if (++entries > MAX_ENTRIES) throw new Error('backupTooLarge: 条目数超过上限')
+        const orig = file.originalSize ?? 0
+        const comp = file.size ?? 0
+        if (orig > MAX_ENTRY_UNCOMPRESSED) throw new Error('backupTooLarge: 单条解压体积超过上限')
+        total += orig
+        if (total > MAX_TOTAL_UNCOMPRESSED) throw new Error('backupTooLarge: 累计解压体积超过上限')
+        // 小文件（< 4KB）豁免压缩比，避免空串/短文本的正常高压缩误伤。
+        if (orig >= 4096 && comp > 0 && orig / comp > MAX_RATIO) {
+          throw new Error('backupTooLarge: 压缩比异常（疑似 ZIP bomb）')
+        }
+        return true
+      },
+    })
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('backupTooLarge')) throw error
+    throw new Error(`backupUnrecognized: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 
 const parseJson = (bytes, path) => {
@@ -34,12 +71,7 @@ const parseJson = (bytes, path) => {
  */
 export function importArchive(zipBytes) {
   const bytes = zipBytes instanceof Uint8Array ? zipBytes : new Uint8Array(zipBytes)
-  let entries
-  try {
-    entries = unzipSync(bytes)
-  } catch (error) {
-    throw new Error(`backupUnrecognized: ${error instanceof Error ? error.message : String(error)}`)
-  }
+  const entries = guardedUnzip(bytes)
 
   // ZIP 条目顺序在 unzipSync 后不保证，按路径取；先校验 manifest。
   const paths = Object.keys(entries).map((p) => p.normalize('NFC'))
@@ -81,7 +113,7 @@ export function checkArchiveFormat(zipBytes) {
   const bytes = zipBytes instanceof Uint8Array ? zipBytes : new Uint8Array(zipBytes)
   let entries
   try {
-    entries = unzipSync(bytes)
+    entries = guardedUnzip(bytes)
   } catch {
     throw new Error('backupUnrecognized')
   }

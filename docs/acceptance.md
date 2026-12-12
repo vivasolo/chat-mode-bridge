@@ -18,7 +18,7 @@
 
 ## 图例
 
-- ✅ 已交付并通过自测（`npm test` 13/13：端到端 + 静态服务 + preset 注册）
+- ✅ 已交付并通过自测（`npm test` 42/42：端到端 + 静态服务 + 桥接行为 + preset 注册/降级 + 安全 + 历史库迁移 + ZIP bomb）
 - 🟡 需真机才能最终确认（模式出现、IndexedDB 常驻、参与感体验）
 
 ## 已完成（接入阶段）
@@ -28,11 +28,13 @@
 3. ✅ 回传链路：`reply-adapter.js` 从真实落盘历史读，pre-step 注入（`src/bridge.js`）。
 4. ✅ HTTP 面：`/webchat/api/import`、`/bridge/context`、`/sessions`、`/active`、`/export`、`/stats`。
 5. ✅ 端到端自测：`test/e2e.test.js`，覆盖分支/失败剔除/拒答剔除/READ_LINK 签名/落盘回传。
-6. ✅ preset 注册修复（v0.1.3）：`test/preset.test.js` 回归「模式不出现」bug——patch 里不得声明 `@deepseek-ai/dsh-agent-preset`（跨层同名 loader 被遮蔽），preset 走代码轮询软注册、先 `list()` 去重，plugins 里也不得有无法 resolve 的插件（否则 broken 被 UI 过滤）。
+6. ✅ preset 注册修复（v0.1.5 真根因）：`test/preset-registration.test.js` 行为测试驱动真实 `apply()`——`register()` 对 mount 失败不抛错、只写 `record.broken`，故注册后必调 `resolve()` 自检，broken 就释放并「完整→精简→空树」逐级降级，末级空树保底使模式必现；patch 里不声明 `@deepseek-ai/dsh-agent-preset`（跨层同名 loader 被遮蔽），代码轮询软注册先 `list()` 去重。
+7. ✅ P1-6 历史库路径：`test/history-path.test.js` 验证默认落 `<DSH_HOME>/chat-mode-bridge/history`（不在插件目录），旧 `.history` 幂等迁移且不覆盖新库。
+8. ✅ P1-7 ZIP bomb 防护：`test/zip-bomb.test.js` 验证四道限额（输入 128MB / 条目 4096 / 单条 64MB / 累计 256MB / 压缩比 500），超限在解压前抛 `backupTooLarge`。
 
 ## 剩余（需真机）
 
-1. 装到 DSH（v0.1.3）：新会话模式选择器应出现「聊天（网页记忆）」——这是 v0.1.0 ~ v0.1.2 连续失败、v0.1.3 按真机证据重写的验收点。
+1. 装到 DSH（v0.1.5）：新会话模式选择器应出现「聊天（网页记忆）」——v0.1.5 用 `resolve()` 自检 + 逐级降级（空树保底），若仍不出现，抓 `[chat-bridge]` 日志里的 `unusable:` 行可知是哪一级组成 broken。
 2. 切该模式 → 导入 ZIP → 发消息 → 检查注入消息带 `source.kind=chat-bridge-history`；切回工作模式 → 确认无注入。
 3. 真机体验确认「参与感」：模型接续网页历史、阅读链接签名被正确恢复。
 4. 决定浏览器 IndexedDB 与 Node 历史库的同步策略（当前导入时双写，互不自动同步）。
