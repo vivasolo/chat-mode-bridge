@@ -1,0 +1,61 @@
+# chat-mode-bridge
+#
+# 两段职责：
+#   1. 注册插件本体（宿主半边 index.js）：/webchat 内核常驻 + pre-step 回传桥接。
+#   2. 注册一个新 agent preset「chat-bridge」：聊天模式（精简 persona + 保留插件工具）。
+#      不覆盖官方 chat preset（id: chat）——本插件与 DSH 本体、官方 preset 并存。
+#      工作模式沿用 DSH 默认 preset，无需在此声明。
+#
+# 切换入口：新建会话时在选择器里选「聊天（网页记忆）」即启用本模式；
+#           不选则走 DSH 原生工作模式，行为与未安装本插件时一致。
+
+- insert:
+    - id: chat-mode-bridge
+      name: chat-mode-bridge
+      config:
+        # 数据内核目录。留空表示用插件内置 kernel/；改这里可指向外部副本。
+        kernelDir: ''
+        # 回传策略：snapshot = 历史序列化为上下文快照注入（DSH 正路，默认）
+        #           native   = 保留 chat-demo 原生 messages 结构（实验，需通道支持）
+        bridgeStrategy: snapshot
+        # 是否在聊天模式保留 DSH 已安装插件的工具（billion-context / meow-memory 等）
+        keepPluginTools: true
+
+- insert:
+    - id: preset-chat-bridge
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: chat-bridge
+        order: 9
+        plugins:
+          # 精简 persona：一句身份，关掉运行时上下文，拿回网页版「灵气」并省 token。
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: 该助手为DeepSeek，由深度求索公司创造。
+              complete: true
+              includeRuntimeContext: false
+          # 官方 already-in-DSH 的提醒行，与 chat-demo 同源；聊天模式保留以维持参与感。
+          - id: latest-reminder
+            name: '@deepseek-ai/dsh-latest-reminder'
+          # 本插件的回传桥接：pre-step 注入网页历史上下文。
+          - id: chat-bridge-inject
+            name: chat-mode-bridge/inject
+          # 联网工具（网页版必备），超时与官方 chat preset 对齐。
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          # 上下文压缩：billion-context 等已装插件在此之外照常由 profile 全局注入，
+          # 这里只保留 DSH 自带的基础压缩，避免与全局插件重复注册。
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'

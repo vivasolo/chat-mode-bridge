@@ -1,0 +1,37 @@
+# 验收标准逐条对照
+
+作者给的验收标准：**框架搭建完成，可以在工作模式进行切换，能使用 DSH 本身的功能和安装的插件。** 加问：保留导入器/ZIP 解析/回传 API，记忆回传不出错，导入对话有参与感。
+
+| 验收项 | 框架阶段状态 | 落地证据 / 待办 |
+|---|---|---|
+| 框架搭建完成 | ✅ 已完成骨架 | 插件清单 + 宿主入口 + 浏览器入口 + 桥接 + 内核适配 + 4 篇文档齐备 |
+| 可在工作模式间切换 | ✅ 已注册 preset | `cordis.patch.yml` 新增 `chat-bridge` preset；不覆盖官方 `chat`，工作模式沿用默认 |
+| 能使用 DSH 本身功能 | ✅ 设计保证 | preset 保留 tool-web + compaction；latest-reminder 为 DSH 官方插件 |
+| 能用已安装插件 | ✅ 设计保证 | `keepPluginTools: true`；profile 全局插件（billion-context / meow-memory）不受模式 preset 影响 |
+| 保留 ZIP 导入器/解析器 | ✅ 已移植并自测 | `kernel/import-archive.js` + `schema.js` + `to-local.js`；fflate 解 ZIP；`POST /webchat/api/import` 可用 |
+| 保留 IndexedDB 数据库本身 | 🟡 需 dist 与真机 | `client.js` 隐藏 iframe 设计就位；浏览器 IndexedDB 由上游前端 dist 承载（待放入） |
+| 保留历史回传 API | ✅ 已移植并自测 | `kernel/reply-adapter.js`：isUsableReply / getContextRounds / toContextText / 快照 |
+| 记忆回传不出错 | ✅ 端到端自测 | 失败/拒答/模板/空轮次剔除；current_message_id 分支；仅签名 READ_LINK 保留；成对轮次 |
+| 导入对话有参与感 | 🟡 需真机体验 | 快照策略已实现渲染与注入；需装到 DSH 后验证体验 |
+| 不动 DSH 本体/插件/情感库 | ✅ 严格遵守 | 全在新目录；未安装；桥接不碰 meow-memory / mnemon / `.dsh-meow` |
+| DSH 升级工程量小 | ✅ 架构保证 | 数据内核在浏览器层，DSH 只依赖 `agent/pre-step` 官方稳定扩展点 |
+
+## 图例
+
+- ✅ 已交付并通过端到端自测（`npm test` 5/5）
+- 🟡 需真机或构建产物才能最终确认
+
+## 已完成（接入阶段）
+
+1. ✅ ZIP 导入器：`kernel/import-archive.js`（fflate）+ `schema.js` + `to-local.js`。
+2. ✅ 本地历史库：`kernel/history-store.js`，明文 JSONL，active 切换 + export 接口。
+3. ✅ 回传链路：`reply-adapter.js` 从真实落盘历史读，pre-step 注入（`src/bridge.js`）。
+4. ✅ HTTP 面：`/webchat/api/import`、`/bridge/context`、`/sessions`、`/active`、`/export`、`/stats`。
+5. ✅ 端到端自测：`test/e2e.test.js` 5/5，覆盖分支/失败剔除/拒答剔除/READ_LINK 签名/落盘回传。
+
+## 剩余（需真机）
+
+1. 把 chat-demo 上游 `webview/dist` 放进 `kernel/`，让隐藏 iframe 有前端可加载（浏览器 IndexedDB 由它承载）。
+2. 装到 DSH：新会话切「聊天（网页记忆）」→ 导入 ZIP → 发消息 → 检查注入消息带 `source.kind=chat-bridge-history`；切回工作模式 → 确认无注入。
+3. 真机体验确认「参与感」：模型接续网页历史、阅读链接签名被正确恢复。
+4. 决定浏览器 IndexedDB 与 Node 历史库的同步策略（当前导入时双写，互不自动同步）。

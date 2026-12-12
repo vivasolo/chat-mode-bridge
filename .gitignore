@@ -1,0 +1,10 @@
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+
+# 测试临时历史库
+.test-store-*
+
+# 构建产物随仓库分发：装完即用，用户不必自己构建
+# webview/dist 不忽略（见 package.json files）
