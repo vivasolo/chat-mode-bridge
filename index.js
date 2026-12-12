@@ -47,21 +47,26 @@ export function apply(ctx, config = {}) {
   //    工作模式（preset != chat-bridge）一律放行原消息，行为与未装本插件时一致。
   ctx.provide('chatBridge', createInjectService(ctx, options, kernel))
 
-  // 3) 注册「聊天（网页记忆）」preset。
-  //    普通 npm 插件必须在宿主代码里调用 ctx.agentPresets.register()；
-  //    cordis.patch.yml 里写 agent-preset 那行只对 bundle 有效，对 npm 插件无效。
-  //    注册表可能比本插件晚出现，用 inject 兜底；dispose 由本插件持有，卸载时注销。
+  // 3) 「聊天（网页记忆）」preset 的幂等兜底。
+  //    正式声明在 cordis.patch.yml（官方 @deepseek-ai/dsh-agent-preset 行，与内置 5 个模式
+  //    完全同款，能进新建会话的模式选择器）。这里只在该部署没走 patch 时补注册：
+  //    先 list() 看 id 是否已存在——包括 broken 的旧声明——存在就不重复注册，避免
+  //    "Duplicate agent preset" 把兜底路径也一起弄坏。
+  //    注册表可能比本插件晚出现；ctx.inject 回调带的子上下文有 agentPresets 依赖，
+  //    必须把它传下去，不能闭包里继续用外层 ctx。
   let disposePreset
-  const declarePreset = async () => {
+  const declarePreset = async (serviceCtx) => {
     if (disposePreset) return
-    let registry
-    try {
-      registry = ctx.get('agentPresets')
-    } catch {
-      return // 该部署没有 preset 注册表，静默跳过，不影响其它功能
-    }
+    const registry = serviceCtx?.get?.('agentPresets') ?? ctx.get?.('agentPresets')
     if (!registry || typeof registry.register !== 'function') return
     try {
+      if (typeof registry.list === 'function') {
+        const existing = await registry.list()
+        if (existing.some((preset) => preset?.id === presetDefinition.id)) {
+          ctx.logger?.info?.(`chat-mode-bridge: preset "${presetDefinition.id}" 已由 profile patch 声明，跳过重复注册`)
+          return
+        }
+      }
       const dispose = await registry.register(presetDefinition)
       if (typeof dispose === 'function') disposePreset = dispose
       ctx.logger?.info?.(`chat-mode-bridge: preset "${presetDefinition.id}" declared — 选择「${presetDefinition.name}」开始聊天记忆模式`)
@@ -69,6 +74,6 @@ export function apply(ctx, config = {}) {
       ctx.logger?.warn?.(`chat-mode-bridge: preset 注册失败: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
-  try { ctx.inject(['agentPresets'], () => { void declarePreset() }) } catch { void declarePreset() }
+  ctx.inject(['agentPresets'], (serviceCtx) => { void declarePreset(serviceCtx) })
   ctx.effect(() => () => { if (typeof disposePreset === 'function') disposePreset() }, 'chat-bridge.preset-dispose')
 }

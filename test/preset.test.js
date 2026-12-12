@@ -1,11 +1,10 @@
 /**
- * preset 注册自测（回归 v0.1.0「模式不出现」的 bug）。
+ * preset 注册自测（回归 v0.1.0 / v0.1.1「模式不出现」的 bug）。
  *
- * 断言：
- *   1. definition 形状符合官方 { id, name, description, order, plugins }
- *   2. preset 里不再出现不存在的 ./inject 插件行
- *   3. index.js 源码确实调用了 ctx.agentPresets.register()（防止回退到 bundle patch 写法）
- *   4. cordis.patch.yml 不再声明 agent-preset 行（那对 npm 插件无效）
+ * 教训：
+ *   v0.1.0 patch 声明带不存在的 chat-mode-bridge/inject 行 → mount 失败 → broken
+ *   preset 被 UI 过滤；v0.1.1 只留代码 register，没走 UI 真正读取的 patch 路径。
+ *   v0.1.2 用官方 patch 声明 + 代码幂等兜底，两边都要在，且不重复注册。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -36,13 +35,23 @@ test('preset 不含不存在的 ./inject 插件行', () => {
   assert.ok(!names.some((n) => n.includes('./inject')))
 })
 
-test('index.js 用 register() API 注册，且 cordis.patch.yml 无 agent-preset 行', async () => {
+test('cordis.patch.yml 用官方 agent-preset 行声明，且 plugins 不含幽灵插件', async () => {
+  const patch = await fs.readFile(path.join(root, 'cordis.patch.yml'), 'utf-8')
+  const effective = patch.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n')
+  assert.match(effective, /name:\s*['"]@deepseek-ai\/dsh-agent-preset['"]/)
+  assert.match(effective, /id:\s*chat-bridge/)
+  assert.match(effective, /name:\s*'@deepseek-ai\/dsh-persona'/)
+  assert.match(effective, /name:\s*'@deepseek-ai\/dsh-latest-reminder'/)
+  assert.match(effective, /name:\s*'@deepseek-ai\/dsh-tool-web'/)
+  assert.match(effective, /name:\s*cordis:group/)
+  assert.ok(!effective.includes('chat-mode-bridge/inject'), '幽灵插件行会让 preset broken 并被 UI 隐藏')
+})
+
+test('index.js 兜底注册前先 list() 去重，并把注入的子上下文传下去', async () => {
   const indexSrc = await fs.readFile(path.join(root, 'index.js'), 'utf-8')
   assert.match(indexSrc, /agentPresets/)
   assert.match(indexSrc, /\.register\(presetDefinition\)/)
   assert.match(indexSrc, /ctx\.inject\(\['agentPresets'\]/)
-
-  const patch = await fs.readFile(path.join(root, 'cordis.patch.yml'), 'utf-8')
-  const effective = patch.split('\n').filter((line) => !line.trim().startsWith('#')).join('\n')
-  assert.ok(!effective.includes('dsh-agent-preset'), 'cordis.patch.yml 不应声明 agent-preset（bundle 专用）')
+  assert.match(indexSrc, /registry\.list\(\)/)
+  assert.match(indexSrc, /declarePreset\(serviceCtx\)/)
 })

@@ -5,7 +5,7 @@
 | 验收项 | 框架阶段状态 | 落地证据 / 待办 |
 |---|---|---|
 | 框架搭建完成 | ✅ 已完成骨架 | 插件清单 + 宿主入口 + 浏览器入口 + 桥接 + 内核适配 + 4 篇文档齐备 |
-| 可在工作模式间切换 | ✅ v0.1.1 修复后已注册 | `presets/chat-bridge/definition.js` + `index.js` 调 `ctx.agentPresets.register()`；v0.1.0 曾因用 bundle patch 行导致模式不出现，已修；不覆盖官方 `chat` |
+| 可在工作模式间切换 | 🟡 v0.1.2 待真机确认 | `cordis.patch.yml` 用官方 `@deepseek-ai/dsh-agent-preset` 行声明（UI 读取路径），`index.js` 幂等兜底；v0.1.0 幽灵插件行导致 broken 被 UI 过滤，v0.1.1 纯代码注册仍不出现，v0.1.2 双路径修复；不覆盖官方 `chat` |
 | 能使用 DSH 本身功能 | ✅ 设计保证 | preset 保留 tool-web + compaction；latest-reminder 为 DSH 官方插件 |
 | 能用已安装插件 | ✅ 设计保证 | `keepPluginTools: true`；profile 全局插件（billion-context / meow-memory）不受模式 preset 影响 |
 | 保留 ZIP 导入器/解析器 | ✅ 已移植并自测 | `kernel/import-archive.js` + `schema.js` + `to-local.js`；fflate 解 ZIP；`POST /webchat/api/import` 可用 |
@@ -28,11 +28,11 @@
 3. ✅ 回传链路：`reply-adapter.js` 从真实落盘历史读，pre-step 注入（`src/bridge.js`）。
 4. ✅ HTTP 面：`/webchat/api/import`、`/bridge/context`、`/sessions`、`/active`、`/export`、`/stats`。
 5. ✅ 端到端自测：`test/e2e.test.js`，覆盖分支/失败剔除/拒答剔除/READ_LINK 签名/落盘回传。
-6. ✅ preset 注册修复（v0.1.1）：`test/preset.test.js` 回归「模式不出现」bug——普通 npm 插件必须用 `ctx.agentPresets.register()`，bundle patch 行无效。
+6. ✅ preset 注册修复（v0.1.2）：`test/preset.test.js` 回归「模式不出现」bug——框架 patch 必须带官方 `@deepseek-ai/dsh-agent-preset` 行，且 plugins 里不能有无法 resolve 的插件（否则 broken 被 UI 过滤）；代码 `register()` 仅作先 `list()` 去重的兜底。
 
 ## 剩余（需真机）
 
-1. 装到 DSH（v0.1.1）：新会话模式选择器应出现「聊天（网页记忆）」——这是 v0.1.0 失败、v0.1.1 修复的验收点。
+1. 装到 DSH（v0.1.2）：新会话模式选择器应出现「聊天（网页记忆）」——这是 v0.1.0 / v0.1.1 连续失败、v0.1.2 双路径修复的验收点。
 2. 切该模式 → 导入 ZIP → 发消息 → 检查注入消息带 `source.kind=chat-bridge-history`；切回工作模式 → 确认无注入。
 3. 真机体验确认「参与感」：模型接续网页历史、阅读链接签名被正确恢复。
 4. 决定浏览器 IndexedDB 与 Node 历史库的同步策略（当前导入时双写，互不自动同步）。
