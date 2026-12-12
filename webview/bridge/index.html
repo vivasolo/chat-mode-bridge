@@ -109,6 +109,51 @@
     report({ ok: false, error: 'indexeddb: ' + String(err && err.message || err) })
   })
 
+  // 导入代理：client 半边是动态插件沙箱（fetch/require 被禁用），
+  // 由本页面（普通同源 iframe）代发 ZIP 到 /webchat/api/import，再回执给父窗口。
+  // 只接受父窗口 + 同源消息，拒绝其它来源。
+  function sendImportResult(data) {
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(Object.assign({ source: 'chat-bridge-kernel', type: 'chat-bridge-import-result' }, data), location.origin)
+      }
+    } catch (e) {}
+  }
+
+  window.addEventListener('message', function (event) {
+    if (event.source !== window.parent) return
+    if (event.origin && event.origin !== location.origin) return
+    var data = event.data
+    if (!data || data.source !== 'chat-bridge-client' || data.type !== 'chat-bridge-import') return
+    var base64 = typeof data.base64 === 'string' ? data.base64 : ''
+    if (!base64) {
+      sendImportResult({ ok: false, error: 'empty zip payload' })
+      return
+    }
+    var binary
+    try { binary = atob(base64) } catch (e) {
+      sendImportResult({ ok: false, error: 'invalid base64' })
+      return
+    }
+    var bytes = new Uint8Array(binary.length)
+    for (var i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
+    api('/webchat/api/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/zip' },
+      body: bytes,
+    }).then(function (result) {
+      sendImportResult({
+        ok: result && result.ok !== false,
+        sessions: result && result.sessions || 0,
+        messages: result && result.messages || 0,
+        error: result && result.ok === false ? result.error : null,
+      })
+      return sync() // 导入后立刻灌 IndexedDB + 回写 active，不等下一轮轮询。
+    }).catch(function (err) {
+      sendImportResult({ ok: false, error: String(err && err.message || err) })
+    })
+  })
+
   // 供宿主从父窗口读取最近一次桥状态（诊断用）。
   window.__chatBridgeKernel = function () { return lastReport }
 }())

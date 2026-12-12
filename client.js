@@ -1,25 +1,29 @@
 /**
- * 浏览器半边（P0-1 补桥 + v0.1.11 导入按钮）。
+ * 浏览器半边（动态插件 client half）。
  *
- * 两件事：
- *   1) 主框架里挂一个不可见的同源 iframe（/webchat/ → 极简 bridge 页面）：
- *      - 真实 IndexedDB（chat-mode-bridge v11）在浏览器进程里承载会话数据；
- *      - 定期把 IndexedDB 里的 active 历史回写 Node，成为回传优先源；
- *      - iframe 用 1x1、绝对定位、aria-hidden，纯后台运行，不参与布局。
- *   2) 在输入框发送按钮前的 `conversation.input.right`（list 型槽）加一个导入按钮：
- *      - 选 ZIP → POST /webchat/api/import（复用 Node 侧已有的解析器与历史库）；
- *      - saveSession 自动 setActive，bridge 轮询随后灌 IndexedDB 并回写，下一轮生效。
+ * ⚠️ DSH 动态插件 client 半边由 cordis-client-runner 的 evaluator 执行，
+ * 参数是固定闭包符号：React / console / styles / host / harness / setTimeout /
+ * setInterval / clearTimeout / clearInterval / fetch / require / process / Buffer。
+ * 其中 fetch 与 require 是 teaching trap（调用即抛错）；React 直接作为闭包符号传入。
+ * 依据：dsh-upstream/packages/extensions/cordis-client-runner/src/client/evaluator.ts。
  *
- * 安全降级：React / primitives / slots 任一不可用，只保留数据桥，按钮不注册；
- * 桥故障时 Node 侧回退磁盘，功能不退化。不遮蔽 single 槽（不动已装插件的按钮）。
+ * 因此本文件：
+ *   - 直接用闭包 React，不 require；UI 用原生元素，不依赖 primitives 模块；
+ *   - 上传不调 fetch：按钮把 ZIP(base64) postMessage 给同源隐藏 iframe（bridge 页面），
+ *     由 bridge 页面 fetch /webchat/api/import，再把结果 postMessage 回来；
+ *   - inject: ['slots'] —— runner 里 inject 是服务门，空数组时拿不到 ctx.slots。
+ *
+ * 两件事：隐藏 iframe 承载真实 IndexedDB 数据桥；左下角输入框工具行
+ * （conversation.input.left，list 型槽）加一个导入按钮。UI 任何环节失败
+ * 都静默降级，不影响 iframe 数据桥。
  */
 window.__ModuleLoader__.load({
   id: 'chat-mode-bridge',
-  factory(require) {
+  factory() {
     let frame = null
 
     function mountKernelFrame() {
-      if (frame?.isConnected) return frame
+      if (frame && frame.isConnected) return frame
       frame = document.createElement('iframe')
       frame.src = '/webchat/'
       frame.title = 'chat-demo data kernel'
@@ -39,24 +43,32 @@ window.__ModuleLoader__.load({
       return frame
     }
 
-    // UI 依赖全部可选：任何一步失败都不能影响 iframe 数据桥（核心功能）。
-    let React = null
-    let Button = null
-    let IconUploadOutlineRegular = null
-    try {
-      React = require('react')
-      const primitives = require('@deepseek-ai/dsh-client-ui-primitives')
-      Button = primitives.Button
-      IconUploadOutlineRegular = primitives.IconUploadOutlineRegular
-    } catch {
-      React = null
-    }
-
     function ImportButton() {
+      const h = React.createElement
       const [status, setStatus] = React.useState({ text: '', detail: '导入网页对话 ZIP', error: false })
       const [busy, setBusy] = React.useState(false)
       const fileRef = React.useRef(null)
-      const h = React.createElement
+
+      // 接收 bridge iframe 的导入回执（bridge 自身也上报 state，type 不同，互不干扰）。
+      React.useEffect(() => {
+        function onMessage(event) {
+          if (event.origin && event.origin !== location.origin) return
+          const data = event.data
+          if (!data || data.source !== 'chat-bridge-kernel' || data.type !== 'chat-bridge-import-result') return
+          setBusy(false)
+          if (data.ok) {
+            setStatus({
+              text: '✓' + (data.messages || 0),
+              detail: '已导入 ' + (data.sessions || 0) + ' 个会话 / ' + (data.messages || 0) + ' 条消息',
+              error: false,
+            })
+          } else {
+            setStatus({ text: '!', detail: '导入失败：' + (data.error || '未知错误'), error: true })
+          }
+        }
+        window.addEventListener('message', onMessage)
+        return () => window.removeEventListener('message', onMessage)
+      }, [])
 
       async function upload(event) {
         const file = event.target.files && event.target.files[0]
@@ -65,28 +77,30 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setStatus({ text: '…', detail: '正在导入 ' + file.name, error: false })
         try {
-          const bytes = await file.arrayBuffer()
-          const res = await fetch('/webchat/api/import', {
-            method: 'POST',
-            headers: { 'content-type': 'application/zip' },
-            body: bytes,
+          // FileReader 是普通浏览器 API，不在 evaluator 禁用名单里。
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = () => resolve(reader.result)
+            reader.onerror = () => reject(reader.error || new Error('read file failed'))
+            reader.readAsDataURL(file)
           })
-          const data = await res.json()
-          if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status))
-          setStatus({
-            text: '✓' + data.messages,
-            detail: '已导入 ' + data.sessions + ' 个会话 / ' + data.messages + ' 条消息：' + file.name,
-            error: false,
-          })
+          const base64 = String(dataUrl).split(',')[1] || ''
+          const target = mountKernelFrame()
+          target.contentWindow.postMessage({
+            source: 'chat-bridge-client',
+            type: 'chat-bridge-import',
+            name: file.name,
+            base64,
+          }, location.origin)
         } catch (err) {
-          setStatus({ text: '!', detail: '导入失败：' + (err && err.message || err), error: true })
-        } finally {
           setBusy(false)
+          setStatus({ text: '!', detail: '导入失败：' + (err && err.message || err), error: true })
         }
       }
 
       return h('span', {
         style: { display: 'inline-flex', alignItems: 'center', gap: 4 },
+        title: status.detail,
       },
         h('input', {
           ref: fileRef,
@@ -95,13 +109,17 @@ window.__ModuleLoader__.load({
           style: { display: 'none' },
           onChange: upload,
         }),
-        h(Button, {
+        h('button', {
+          type: 'button',
           disabled: busy,
-          title: status.detail,
           'aria-label': '导入网页对话 ZIP',
-          style: { width: 32, height: 32, padding: 0 },
+          style: {
+            width: 28, height: 28, padding: 0, border: 'none', background: 'transparent',
+            cursor: busy ? 'default' : 'pointer', display: 'inline-flex',
+            alignItems: 'center', justifyContent: 'center', fontSize: 15,
+          },
           onClick: () => { if (!busy && fileRef.current) fileRef.current.click() },
-        }, h(IconUploadOutlineRegular, { size: 16 })),
+        }, '⇧'),
         status.text
           ? h('span', {
             role: 'status',
@@ -113,14 +131,14 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: [],
+      // runner 的 service gate：不声明 slots 就拿不到 ctx.slots（v0.1.11 按钮不显示的根因）。
+      inject: ['slots'],
       apply(ctx) {
         mountKernelFrame()
-        // list 型槽 additive 注册：新 id 不与任何已装插件的按钮竞争。
         try {
-          if (React && Button && IconUploadOutlineRegular && ctx.slots) {
-            ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
-              name: 'conversation.input.right',
+          if (React && ctx.slots) {
+            ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+              name: 'conversation.input.left',
               id: 'chat-bridge-import',
               order: 100,
               label: '导入网页对话',

@@ -33,6 +33,9 @@ test('入口页 /webchat/ 返回极简 bridge 页面（P0-1 补桥）', async (t
   const html = await res.text()
   assert.match(html, /chat-bridge-kernel/, 'bridge 页面带 postMessage 状态上报')
   assert.match(html, /indexedDB\.open/, 'bridge 页面真实打开 IndexedDB')
+  assert.match(html, /chat-bridge-import/, 'bridge 页面代 client 沙箱处理 ZIP 导入消息')
+  assert.match(html, /\/webchat\/api\/import/, 'bridge 页面把 ZIP 发到导入端点')
+  assert.match(html, /event\.origin !== location\.origin/, '导入消息须同源校验')
   assert.ok(!html.includes('chat-demo:api-key'), '不再注入已废弃前端的占位 key')
 })
 
