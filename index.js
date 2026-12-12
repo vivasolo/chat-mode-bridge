@@ -13,6 +13,7 @@
  *   - 不触碰情感记忆库（meow-memory / mnemon 等的数据文件一律只读或绕开）。
  *   - 网页历史在浏览器 IndexedDB，与 DSH 会话/记忆插件物理隔离，互不写回。
  */
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -39,12 +40,18 @@ export function apply(ctx, config = {}) {
   // 诊断落盘路径：默认 <DSH_HOME>/chat-mode-bridge/diagnostic.log（DSH_HOME 通常在 C 盘，
   // 但这是运行时日志、非项目产物）。也可用 config.diagFile 覆盖到 G 盘工作区。
   const diagFile = config.diagFile || path.join(home, 'chat-mode-bridge', 'diagnostic.log')
+  // 版本写进诊断横幅：否则日志里 version:null，无法确认真机加载的是哪一版（v0.1.6 踩过这个坑）。
+  let version = null
+  try {
+    version = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8')).version ?? null
+  } catch { /* ignore */ }
   const options = {
     kernelDir: config.kernelDir || path.join(here, 'kernel'),
     bridgeStrategy: config.bridgeStrategy === 'native' ? 'native' : 'snapshot',
     keepPluginTools: config.keepPluginTools !== false,
     home,
     diagFile,
+    version,
     diagnose: config.diagnose !== false,
   }
 

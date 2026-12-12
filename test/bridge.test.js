@@ -9,14 +9,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { createInjectService } from '../src/bridge.js'
 
-/** 造一个最小 ctx：on 收集 listener，logger 收集日志。 */
-function makeCtx() {
+/** 造一个最小 ctx：on 收集 listener，logger 收集日志。可注入 agentPresets 模拟注册表。 */
+function makeCtx(agentPresets) {
   const listeners = []
   const logs = []
   return {
     listeners,
     logs,
-    get: () => undefined,
+    get: (name) => (name === 'agentPresets' ? agentPresets : undefined),
     logger: { info: (m) => logs.push(m), warn: () => {} },
     on(name, fn) {
       if (name === 'agent/pre-step') listeners.push(fn)
@@ -50,6 +50,40 @@ test('判定命中时注入一条带来源标记的快照', async () => {
   assert.equal(out.messages.length, 2)
   assert.equal(out.messages[1].source.kind, 'chat-bridge-history')
   assert.equal(svc.state.injectedCount, 1)
+})
+
+test('P0-2 真机场景：agent 四个字段全 null，官方 API presetForSession 返回字符串时命中注入', async () => {
+  // 复刻 v0.1.6 diagnostic.log 15:08:52 的真机形状：
+  // preset.id / presetId / config.preset / meta.agentPreset 全 null，
+  // 只有 ctx.get('agentPresets').presetForSession(session) === 'chat-bridge'。
+  const ctx = makeCtx({ presetForSession: () => 'chat-bridge' })
+  const kernel = { readContext: async () => ({ text: '<history>', rounds: 2 }), stats: async () => ({}) }
+  const svc = createInjectService(ctx, { diagnose: true }, kernel)
+  const agent = { session: {}, preset: {}, config: {}, meta: {} }
+  const original = { kind: 'enter', messages: [msg('本轮问题')] }
+  const out = await ctx.listeners[0]({ agent, signal: { aborted: false } }, async () => original)
+  assert.equal(out.messages.length, 2, '官方 API 命中必须注入，不能因 agent 字段全 null 而放行')
+  assert.equal(out.messages[1].source.kind, 'chat-bridge-history')
+  assert.equal(svc.state.injectedCount, 1)
+  assert.match(ctx.logs.join('\n'), /"judgedHit":true/, '诊断须记录命中')
+})
+
+test('官方 API 返回对象 {id} 时同样命中', async () => {
+  const ctx = makeCtx({ presetForSession: () => ({ id: 'chat-bridge' }) })
+  const kernel = { readContext: async () => ({ text: 'h', rounds: 1 }), stats: async () => ({}) }
+  const svc = createInjectService(ctx, { diagnose: false }, kernel)
+  const out = await ctx.listeners[0]({ agent: {}, signal: { aborted: false } }, async () => ({ kind: 'enter', messages: [msg('q')] }))
+  assert.equal(svc.state.injectedCount, 1)
+  assert.equal(out.messages.length, 2)
+})
+
+test('官方 API 存在但返回别的 preset 时不注入（即使 agent 兜底字段是 chat-bridge）', async () => {
+  const ctx = makeCtx({ presetForSession: () => 'default' })
+  const kernel = { readContext: async () => ({ text: 'h', rounds: 1 }), stats: async () => ({}) }
+  const svc = createInjectService(ctx, { diagnose: false }, kernel)
+  const out = await ctx.listeners[0]({ agent: { presetId: 'chat-bridge' }, signal: { aborted: false } }, async () => ({ kind: 'enter', messages: [msg('q')] }))
+  assert.equal(svc.state.injectedCount, 0, '官方 API 已明确是别的模式，不能被兜底字段误判')
+  assert.equal(out.messages.length, 1)
 })
 
 test('diagnose=false 时完全不打诊断日志', async () => {

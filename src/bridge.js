@@ -18,6 +18,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { PRESET_ID } from '../presets/chat-bridge/definition.js'
 
 let createUserMessage
 try {
@@ -31,14 +32,24 @@ const SOURCE_KIND = 'chat-bridge-history'
 /**
  * 判定一个 agent 是否处于聊天记忆模式。
  *
- * ⚠️ 待真机确认（P0-2）：报告指出这三个候选字段都是猜测。
- * DSH 源码显示真实落点很可能是 agent.meta.agentPreset 或
- * ctx.get('agentPresets').presetForSession(agent.session)（官方 API）。
- * 在诊断结果出来前不改判定，避免把"猜"换成另一种"猜"。
+ * P0-2 真机证据（v0.1.6 diagnostic.log 15:08:52 / 15:09:01 两轮）：
+ *   agent 上 preset.id / presetId / config.preset / meta.agentPreset 四个字段**全为 null**，
+ *   唯一可靠落点是官方 API ctx.get('agentPresets').presetForSession(agent.session)，
+ *   真机返回字符串 "chat-bridge"。
+ * 因此改为：officialPreset 优先（字符串或对象 id 都兼容），agent 自身字段仅作兜底。
  */
-function isChatBridgeAgent(agent) {
-  const marker = agent?.preset?.id ?? agent?.presetId ?? agent?.config?.preset
-  return marker === 'chat-bridge'
+const normalizePresetId = (value) => {
+  if (typeof value === 'string') return value
+  if (value && typeof value === 'object') return value.id ?? value.presetId ?? null
+  return null
+}
+
+function isChatBridgeAgent(agent, officialPreset) {
+  const officialId = normalizePresetId(officialPreset)
+  if (officialId) return officialId === PRESET_ID
+  // 兜底：官方 API 未就绪/无该 session 记录时，才退回 agent 自身字段。
+  const marker = agent?.preset?.id ?? agent?.presetId ?? agent?.config?.preset ?? agent?.meta?.agentPreset
+  return marker === PRESET_ID
 }
 
 /**
@@ -136,10 +147,10 @@ export function createInjectService(ctx, options, kernel) {
       'config.preset': agent?.config?.preset ?? null,
       'meta.agentPreset': agent?.meta?.agentPreset ?? null,
       officialPresetForSession: officialPreset,
-      judgedHit: isChatBridgeAgent(agent),
+      judgedHit: isChatBridgeAgent(agent, officialPreset),
     })
 
-    if (!isChatBridgeAgent(agent)) return decision
+    if (!isChatBridgeAgent(agent, officialPreset)) return decision
 
     try {
       // P1-4 取证：注入前 decision.messages 的实际顺序（最后一条是否本轮用户输入）。
