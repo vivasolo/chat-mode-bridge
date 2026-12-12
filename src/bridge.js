@@ -196,7 +196,14 @@ export function createInjectService(ctx, options, kernel) {
       // P1-5 取证：本轮 decision.messages 里已有的同源快照条数（>0 即重复注入）。
       const existingSnapshots = summarizeMessages(decision.messages)
         .filter((m) => m.kind === SOURCE_KIND).length
-      diag('inject', { rounds: context.rounds, existingSnapshots, injectedCount: state.injectedCount })
+      // source.from 由内核 readContext() 给出：'indexeddb'（浏览器回写源，TTL 内）
+      // 或 'disk'（Node 磁盘兜底）。用于真机确认实际走的是哪条回传链。
+      diag('inject', {
+        rounds: context.rounds,
+        source: context.source?.from ?? null,
+        existingSnapshots,
+        injectedCount: state.injectedCount,
+      })
 
       // P1-4 取证后（v0.1.7）：快照插到本轮用户消息之前作为前情，不再无脑追加到尾部。
       diag('messages-after', summarizeMessages(

@@ -133,6 +133,28 @@ test('diagnose=true 时打印 agent 字段与 messages 顺序（真机探针）'
   assert.match(joined, /inject/)
 })
 
+test('inject 日志如实记录回传来源：indexeddb 回写 / disk 兜底', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-source-'))
+  const file = path.join(dir, 'diagnostic.log')
+  for (const from of ['indexeddb', 'disk']) {
+    const ctx = makeCtx()
+    const kernel = {
+      readContext: async () => ({ text: 'h', rounds: 2, source: { kind: 'chat-bridge-history', from } }),
+      stats: async () => ({}),
+    }
+    createInjectService(ctx, { diagnose: true, diagFile: file }, kernel)
+    await ctx.listeners[0](
+      { agent: { presetId: 'chat-bridge' }, signal: { aborted: false } },
+      async () => ({ kind: 'enter', messages: [msg('q', 'user')] }),
+    )
+  }
+  const lines = fs.readFileSync(file, 'utf8').trim().split(/\r?\n/).filter((l) => l.includes(' inject '))
+  assert.equal(lines.length, 2, '两轮各一条 inject')
+  assert.match(lines[0], /"source":"indexeddb"/, '第一轮须记录 IndexedDB 回写源')
+  assert.match(lines[1], /"source":"disk"/, '第二轮须记录磁盘兜底源')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 test('内核读取抛错时放行原消息并记录错误', async () => {
   const ctx = makeCtx()
   const kernel = { readContext: async () => { throw new Error('kernel down') }, stats: async () => ({}) }
