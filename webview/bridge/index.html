@@ -109,8 +109,9 @@
     report({ ok: false, error: 'indexeddb: ' + String(err && err.message || err) })
   })
 
-  // 导入代理：client 半边是动态插件沙箱（fetch/require 被禁用），
-  // 由本页面（普通同源 iframe）代发 ZIP 到 /webchat/api/import，再回执给父窗口。
+  // 导入代理：client 半边是静态 client 模块，上传统一走同源隐藏 iframe，
+  // 由本页面代发 ZIP 到 /webchat/api/import，再回执给父窗口。
+  // 同时代理 client 侧诊断（fetch 不可用时的兜底通道）。
   // 只接受父窗口 + 同源消息，拒绝其它来源。
   function sendImportResult(data) {
     try {
@@ -124,7 +125,19 @@
     if (event.source !== window.parent) return
     if (event.origin && event.origin !== location.origin) return
     var data = event.data
-    if (!data || data.source !== 'chat-bridge-client' || data.type !== 'chat-bridge-import') return
+    if (!data || data.source !== 'chat-bridge-client') return
+    if (data.type === 'chat-bridge-client-diag') {
+      var events = Array.isArray(data.events) ? data.events : []
+      api('/webchat/api/client-diag', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          events: events.map(function (e) { return Object.assign({ channel: 'iframe' }, e) }),
+        }),
+      }).catch(function () {})
+      return
+    }
+    if (data.type !== 'chat-bridge-import') return
     var base64 = typeof data.base64 === 'string' ? data.base64 : ''
     if (!base64) {
       sendImportResult({ ok: false, error: 'empty zip payload' })

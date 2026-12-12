@@ -293,6 +293,43 @@ export function createKernelServer(ctx, options) {
       json(res, 200, { ok: true, ...bridgeState() })
       return
     }
+    if (url === '/webchat/api/client-diag' && method === 'POST') {
+      // client 半边（静态 client 模块 / bridge iframe 代理）落盘诊断到 diagnostic.log。
+      // 只保留固定字段，避免任意内容写进日志；同源/来源校验已在上面统一做过。
+      void readBody(req).then(
+        (body) => {
+          try {
+            const parsed = JSON.parse(body.toString('utf8'))
+            const events = Array.isArray(parsed.events) ? parsed.events : [parsed]
+            const clean = events.slice(0, 32).map((row) => {
+              const out = {}
+              for (const key of [
+                'stage', 'at', 'hasRequire', 'ok', 'error', 'hasSlots', 'hasReact',
+                'slot', 'messages', 'name', 'size', 'bytes', 'channel',
+              ]) {
+                if (row && row[key] !== undefined && row[key] !== null) out[key] = row[key]
+              }
+              return out
+            })
+            if (options.diagFile) {
+              try {
+                fs.mkdirSync(path.dirname(options.diagFile), { recursive: true })
+                fs.appendFileSync(
+                  options.diagFile,
+                  clean.map((row) => `${new Date().toISOString()} client-diag ${JSON.stringify(row)}\n`).join(''),
+                  'utf8',
+                )
+              } catch { /* 诊断失败不影响请求 */ }
+            }
+            json(res, 200, { ok: true, count: clean.length })
+          } catch (error) {
+            json(res, 400, { ok: false, error: String(error) })
+          }
+        },
+        (error) => json(res, 400, { ok: false, error: String(error) }),
+      )
+      return
+    }
     if (url === '/webchat/api/active' && method === 'POST') {
       void readBody(req).then(
         async (body) => {
