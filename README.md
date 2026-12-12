@@ -2,7 +2,7 @@
 
 把 chat-demo 的**数据内核**变成 DSH 的后台常驻层，通过工作模式切换在「聊天（网页记忆）」与原生工作模式之间切换。网页 UI 套壳不显示，数据层原样保留。
 
-> 状态：**v0.1.5**（代码修复完成，待安装验证）。`npm test` **42/42 通过**。仓库 `https://github.com/vivasolo/chat-mode-bridge`。v0.1.4 修 P0-1 补桥（IndexedDB 真实承载）、P0-3 数据 API 鉴权，并为 P0-2/P1-4/P1-5 加只读诊断探针。v0.1.5 继续修三项：**模式不出现真根因**——`register()` 对 mount 失败不抛错、只写 `record.broken`、UI 过滤 broken，故注册后调 `resolve()` 自检并「完整→精简→空树」逐级降级（空树保底，模式必现，broken 原因写日志）；**P1-6** 历史库默认改到 `<DSH_HOME>/chat-mode-bridge/history`（不再随插件升级丢失），旧 `.history` 自动迁移；**P1-7** ZIP 解压加四道限额（输入 128MB / 条目 4096 / 单条 64MB / 累计 256MB / 压缩比 500）防 bomb。目录在 `G:/WorkBuddy/2026-12-12-11-57-48/chat-mode-bridge`。遵守护栏：不动 DSH 本体与已装插件、不动情感记忆库。
+> 状态：**v0.1.6**（代码修复完成，待安装验证）。`npm test` **44/44 通过**。v0.1.6 把诊断探针改为**落盘取证**：真机证明 `ctx.logger` 不进 DevTools Console、也不落文件，故每次 pre-step 诊断追加写到 `<DSH_HOME>/chat-mode-bridge/diagnostic.log`（全量、带时间戳），并写 `service-ready` 启动横幅区分「插件没加载」与「pre-step 没触发」；可用 `config.diagFile` 覆盖路径。仓库 `https://github.com/vivasolo/chat-mode-bridge`。v0.1.4 修 P0-1 补桥（IndexedDB 真实承载）、P0-3 数据 API 鉴权，并为 P0-2/P1-4/P1-5 加只读诊断探针。v0.1.5 继续修三项：**模式不出现真根因**——`register()` 对 mount 失败不抛错、只写 `record.broken`、UI 过滤 broken，故注册后调 `resolve()` 自检并「完整→精简→空树」逐级降级（空树保底，模式必现，broken 原因写日志）；**P1-6** 历史库默认改到 `<DSH_HOME>/chat-mode-bridge/history`（不再随插件升级丢失），旧 `.history` 自动迁移；**P1-7** ZIP 解压加四道限额（输入 128MB / 条目 4096 / 单条 64MB / 累计 256MB / 压缩比 500）防 bomb。目录在 `G:/WorkBuddy/2026-12-12-11-57-48/chat-mode-bridge`。遵守护栏：不动 DSH 本体与已装插件、不动情感记忆库。
 >
 > ⚠️ 架构诚实说明：磁盘 JSONL 与浏览器 IndexedDB 是**两份存储**，由 bridge 页面同步；pre-step 优先读 IndexedDB 回写源、故障回退磁盘。旧版 README 称「数据只在浏览器层」不准确，见 `docs/architecture.md`。
 

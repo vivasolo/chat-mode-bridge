@@ -16,6 +16,9 @@
  * DSH 运行时的 createUserMessage；本地单测环境没有该宿主包，降级为等价最小实现。
  * 真机仍走 DSH 官方实现，行为不变；测试只验证注入逻辑（role/content/source）。
  */
+import fs from 'node:fs'
+import path from 'node:path'
+
 let createUserMessage
 try {
   ({ createUserMessage } = await import('@deepseek-ai/dsh-llm'))
@@ -38,16 +41,35 @@ function isChatBridgeAgent(agent) {
   return marker === 'chat-bridge'
 }
 
-/** 诊断日志：只在前若干轮打印，避免刷屏；config.diagnose=false 可彻底关闭。 */
-function makeDiag(ctx, enabled) {
+/**
+ * 诊断日志：同时写两处——
+ *   1) ctx.logger.info `[chat-bridge:diag]`（前 8 条，供 DevTools Console 看）；
+ *   2) 落盘到 options.diagFile（全量、带时间戳，供直接读文件取证，不依赖 logger 是否进 Console）。
+ *
+ * 落盘是这次的关键：真机证明 ctx.logger 不进 DevTools Console，翻文件也找不到，
+ * 所以诊断必须自己写文件才能拿到。写文件全程 try/catch，失败绝不影响主链路。
+ * config.diagnose=false 可彻底关闭两处。
+ */
+function makeDiag(ctx, enabled, diagFile) {
   let budget = enabled ? 8 : 0
+  if (enabled && diagFile) {
+    try { fs.mkdirSync(path.dirname(diagFile), { recursive: true }) } catch { /* ignore */ }
+  }
   return (label, data) => {
-    if (budget <= 0) return
-    budget -= 1
-    try {
-      ctx.logger?.info?.(`[chat-bridge:diag] ${label} ${JSON.stringify(data)}`)
-    } catch {
-      // 诊断绝不能影响主链路
+    if (!enabled) return
+    // 1) 控制台（限量）
+    if (budget > 0) {
+      budget -= 1
+      try {
+        ctx.logger?.info?.(`[chat-bridge:diag] ${label} ${JSON.stringify(data)}`)
+      } catch { /* ignore */ }
+    }
+    // 2) 落盘（全量，不随 budget 截断）
+    if (diagFile) {
+      try {
+        const line = `${new Date().toISOString()} ${label} ${JSON.stringify(data)}\n`
+        fs.appendFileSync(diagFile, line, 'utf8')
+      } catch { /* ignore */ }
     }
   }
 }
@@ -88,7 +110,11 @@ function historyMessage(text, meta = {}) {
  */
 export function createInjectService(ctx, options, kernel) {
   const state = { lastError: null, injectedCount: 0 }
-  const diag = makeDiag(ctx, options.diagnose !== false)
+  const diag = makeDiag(ctx, options.diagnose !== false, options.diagFile)
+
+  // 启动横幅：写进诊断文件。只要文件里有这一行，就证明插件加载 + listener 注册成功；
+  // 缺它说明插件没装载；有它但没有 agent-preset-fields 说明 pre-step 没触发（会话未起跑）。
+  diag('service-ready', { version: options.version ?? null, hasDiagFile: Boolean(options.diagFile) })
 
   /**
    * pre-step listener：先走 next() 拿到原决策，再决定是否追加网页历史。

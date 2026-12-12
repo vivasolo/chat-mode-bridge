@@ -4,6 +4,9 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { createInjectService } from '../src/bridge.js'
 
 /** 造一个最小 ctx：on 收集 listener，logger 收集日志。 */
@@ -83,4 +86,38 @@ test('内核读取抛错时放行原消息并记录错误', async () => {
   const out = await ctx.listeners[0]({ agent: { presetId: 'chat-bridge' }, signal: { aborted: false } }, async () => original)
   assert.equal(out, original)
   assert.match(svc.state.lastError, /kernel down/)
+})
+
+test('诊断落盘：写 service-ready 横幅 + 全量 pre-step 字段，不受 console budget 截断', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-diag-'))
+  const file = path.join(dir, 'nested', 'diagnostic.log')
+  const ctx = makeCtx()
+  const kernel = { readContext: async () => ({ text: 'h', rounds: 1 }), stats: async () => ({}) }
+  createInjectService(ctx, { diagnose: true, diagFile: file, version: '0.1.6' }, kernel)
+  // 跑 12 轮，超过 console 的 8 条预算，验证文件仍全量写入。
+  for (let i = 0; i < 12; i += 1) {
+    await ctx.listeners[0](
+      { agent: { presetId: 'chat-bridge', meta: { agentPreset: 'chat-bridge' } }, signal: { aborted: false } },
+      async () => ({ kind: 'enter', messages: [msg('q')] }),
+    )
+  }
+  const text = fs.readFileSync(file, 'utf8')
+  const lines = text.trim().split(/\r?\n/)
+  assert.match(lines[0], /service-ready/, '首行须为启动横幅，证明 listener 注册成功')
+  assert.match(lines[0], /0\.1\.6/)
+  assert.ok(lines.filter((l) => l.includes('agent-preset-fields')).length === 12, '12 轮字段须全量落盘，不受 8 条预算截断')
+  assert.match(text, /meta\.agentPreset/)
+  assert.ok(ctx.logs.length <= 9, 'console 仍受预算限制（含横幅共 8~9 条）')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('diagnose=false 时不写诊断文件', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-diag-'))
+  const file = path.join(dir, 'diagnostic.log')
+  const ctx = makeCtx()
+  const kernel = { readContext: async () => null, stats: async () => ({}) }
+  createInjectService(ctx, { diagnose: false, diagFile: file }, kernel)
+  await ctx.listeners[0]({ agent: { presetId: 'x' }, signal: { aborted: false } }, async () => ({ kind: 'enter', messages: [msg('q')] }))
+  assert.equal(fs.existsSync(file), false, '关闭诊断时不产生文件')
+  fs.rmSync(dir, { recursive: true, force: true })
 })

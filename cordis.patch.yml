@@ -22,6 +22,10 @@
         bridgeStrategy: snapshot
         # 是否在聊天模式保留 DSH 已安装插件的工具（billion-context / meow-memory 等）
         keepPluginTools: true
-        # v0.1.4 诊断探针：打印 agent preset 字段 / messages 顺序 / 快照重复情况。
-        # 取证完成后改为 false 关闭。
+        # 诊断探针：落盘到下列路径（全量）+ ctx.logger（前 8 条）。
+        # 真机证明 ctx.logger 不进 DevTools Console，所以以文件为准。
+        # 取证完成后把 diagnose 改为 false 关闭。
         diagnose: true
+        # 诊断文件路径。留空默认 <DSH_HOME>/chat-mode-bridge/diagnostic.log。
+        # 每次 pre-step 追加一行（含时间戳 + agent preset 真实字段 + messages 顺序）。
+        diagFile: ''

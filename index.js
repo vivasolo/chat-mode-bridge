@@ -36,11 +36,16 @@ export function apply(ctx, config = {}) {
   const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
   // Windows 上 import.meta.url.pathname 带前导 `/`（如 /G:/...），必须经 fileURLToPath。
   const here = path.dirname(fileURLToPath(import.meta.url))
+  // 诊断落盘路径：默认 <DSH_HOME>/chat-mode-bridge/diagnostic.log（DSH_HOME 通常在 C 盘，
+  // 但这是运行时日志、非项目产物）。也可用 config.diagFile 覆盖到 G 盘工作区。
+  const diagFile = config.diagFile || path.join(home, 'chat-mode-bridge', 'diagnostic.log')
   const options = {
     kernelDir: config.kernelDir || path.join(here, 'kernel'),
     bridgeStrategy: config.bridgeStrategy === 'native' ? 'native' : 'snapshot',
     keepPluginTools: config.keepPluginTools !== false,
     home,
+    diagFile,
+    diagnose: config.diagnose !== false,
   }
 
   // 1) 数据内核常驻：/webchat 前缀下的 HTTP 面（导入器 / 回传 API / 静态前端）。
