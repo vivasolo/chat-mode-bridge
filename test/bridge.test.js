@@ -155,6 +155,96 @@ test('inject 日志如实记录回传来源：indexeddb 回写 / disk 兜底', a
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+test('v0.2.0：命中模式从 cwd + 本轮用户输入查记忆库，注入来源标为 memory', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-recall-'))
+  const file = path.join(dir, 'diagnostic.log')
+  const ctx = makeCtx()
+  const calls = []
+  const kernel = {
+    recallContext: async (args) => { calls.push(args); return { text: '<history>', rounds: 2, source: { kind: 'chat-bridge-history', from: 'memory', workspace: 'fox-turns' } } },
+    readContext: async () => { throw new Error('不应走兜底') },
+    stats: async () => ({}),
+  }
+  const svc = createInjectService(ctx, { diagnose: true, diagFile: file }, kernel)
+  const original = { kind: 'enter', messages: [msg('小狐狸你好', 'user')] }
+  const out = await ctx.listeners[0](
+    { agent: { presetId: 'chat-bridge', session: { header: { cwd: 'G:\\DSH_Workspace\\小狐狸' } } }, signal: { aborted: false } },
+    async () => original,
+  )
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].query, '小狐狸你好', '本轮用户输入须作为查询词')
+  assert.match(calls[0].cwd, /小狐狸/)
+  assert.equal(out.messages.length, 2)
+  assert.equal(out.messages[0].source.kind, 'chat-bridge-history')
+  assert.equal(svc.state.injectedCount, 1)
+  const lines = fs.readFileSync(file, 'utf8').trim().split(/\r?\n/)
+  const inj = lines.find((l) => l.includes(' inject '))
+  assert.match(inj, /"source":"memory"/, '诊断须记录命中来源')
+  assert.match(inj, /"workspace":"fox-turns"/, '诊断须记录工作区库')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('v0.2.0：query 只取原生用户消息，跳过插件注入与历史快照', async () => {
+  let captured = ''
+  const kernel = {
+    recallContext: async ({ query }) => { captured = query; return null },
+    readContext: async () => null,
+    stats: async () => ({}),
+  }
+  const ctx = makeCtx()
+  createInjectService(ctx, { diagnose: false }, kernel)
+  await ctx.listeners[0](
+    {
+      agent: { presetId: 'chat-bridge', session: { header: { cwd: 'G:/x' } } },
+      signal: { aborted: false },
+    },
+    async () => ({
+      kind: 'enter',
+      messages: [
+        msg('旧历史文本', 'chat-bridge-history'),
+        msg('插件注入', 'plugin:meow-memory'),
+        msg('本轮真正的问题', 'user'),
+        msg('<system-reminder>', 'runtime-context'),
+      ],
+    }),
+  )
+  assert.equal(captured, '本轮真正的问题')
+})
+
+test('v0.2.0：记忆库未命中时回退旧回传链（ZIP 导入历史不丢）', async () => {
+  const ctx = makeCtx()
+  let fallback = 0
+  const kernel = {
+    recallContext: async () => null,
+    readContext: async () => { fallback += 1; return { text: '<zip>', rounds: 1, source: { from: 'disk' } } },
+    stats: async () => ({}),
+  }
+  createInjectService(ctx, { diagnose: false }, kernel)
+  const out = await ctx.listeners[0](
+    { agent: { presetId: 'chat-bridge', session: { header: { cwd: 'G:/x' } } }, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [msg('问题', 'user')] }),
+  )
+  assert.equal(fallback, 1, '未命中须回退旧链')
+  assert.equal(out.messages.length, 2)
+  assert.match(out.messages[0].content[0].text, /zip/)
+})
+
+test('v0.2.0：无 cwd 时不调记忆库，直接走兜底', async () => {
+  let recalled = false
+  const kernel = {
+    recallContext: async () => { recalled = true; return null },
+    readContext: async () => ({ text: 'h', rounds: 1 }),
+    stats: async () => ({}),
+  }
+  const ctx = makeCtx()
+  createInjectService(ctx, { diagnose: false }, kernel)
+  await ctx.listeners[0](
+    { agent: { presetId: 'chat-bridge', session: {} }, signal: { aborted: false } },
+    async () => ({ kind: 'enter', messages: [msg('q', 'user')] }),
+  )
+  assert.equal(recalled, false, 'cwd 缺失不得猜工作区查库')
+})
+
 test('内核读取抛错时放行原消息并记录错误', async () => {
   const ctx = makeCtx()
   const kernel = { readContext: async () => { throw new Error('kernel down') }, stats: async () => ({}) }

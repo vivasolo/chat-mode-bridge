@@ -2,7 +2,14 @@
 
 把 chat-demo 的**数据内核**变成 DSH 的后台常驻层，通过工作模式切换在「聊天（网页记忆）」与原生工作模式之间切换。网页 UI 套壳不显示，数据层原样保留。
 
-> **当前状态（v0.1.14，2026-12-13 00:28 修订）**：`npm test` **59/59 通过**。v0.1.13 的**真机全链路已验证**：`diagnostic.log` 的 `client-diag` 完整序列 `factory → react(ok:true) → apply(hasSlots/hasReact:true) → slot-registered → render → upload-start → upload-sent → import-result(ok:true, messages:264)`；用户导入真实 ZIP（805 KB / 264 条消息），落盘到 `<DSH_HOME>/chat-mode-bridge/history/sessions/40e3ec95-....jsonl`（1.14 MB）且 `active.json` 指向它。v0.1.14 按用户裁定补**导入成功后预填引导语**：用槽的官方 `inputActions.captureInsertion()` + `insertText('继续', span)` 往输入框插一句可撤销的短文本，按钮提示改为「已导入 … · 已预填「继续」，发送后下一轮生效」；`insertText` 带 `draftRev` CAS，用户若在导入期间开始打字会自动拒绝，不覆盖草稿，**不调用 `submit()`**（官方 `InputActions` 其实提供了 `submit()`，但用户明确选择只预填不自动发送）。新增 `prefill` 诊断行。行为边界不变：导入的是**回传上下文（记忆）**，不是 DSH 会话消息，界面不会出现历史气泡，也不自动新建/打开会话。
+> **当前状态（v0.2.0，2026-12-14 17:50）**：`npm test` **71/71 通过**。按作者裁定做方向大改的第一步——**回传改为「本地全局记忆库命中选轮 + chat-demo 原话渲染」**，不新建第二套语义系统：
+> - 选轮：`agent/pre-step` 取本轮用户输入全文作 query，按 `agent.session.header.cwd`（DSH 官方字段）映射到工作区对应的 `turns.db`（root-turns / fox-turns），调本地 `mcp-memory` 的 `search_turns`（关键词命中）**只查该库**；未登记的工作区不放行、绝不跨库串味。工作区映射读 `G:/WorkBuddy/mcp-memory/sources.json`，可用 `CHAT_BRIDGE_SOURCES` / `config.sourcesPath` 覆盖。
+> - 渲染：命中轮次经 chat-demo 的 `isUsableReply` 过滤（成对、剔除失败/拒答/空正文）+ `toContextText` 只取 text 块与 READ_LINK，以原话快照插在本轮用户消息之前（P1-4 顺序不变）。「温度」来自原话本身，不做向量、不做弧线标签。
+> - 轮数上限从 20 放大到默认 100（`config.contextRounds` 可配，1~500）。
+> - mcp-memory HTTP 端点默认 `http://127.0.0.1:8765/mcp`（`CHAT_BRIDGE_MCP_URL` 可覆盖），超时 1500ms；**服务未启动 / 未命中 / 报错一律回退旧回传链**（ZIP 导入的网页历史仍生效），任何失败都不阻断对话。真机诊断新增 `recall-diag` 行与 `inject` 的 `source:memory` / `workspace` / `queryLength`。
+> - **本版未做**：ZIP 导入写进 `turns.db`（历史并入第二步，待真机验证命中后再做）；mcp-memory 本体未改；网页导入器 / IndexedDB 保留。设计依据见 `docs/local-semantic-memory-design.md`。
+>
+> 前一版状态（v0.1.14，2026-12-13 00:28 修订）：`npm test` **59/59 通过**。v0.1.13 的**真机全链路已验证**：`diagnostic.log` 的 `client-diag` 完整序列 `factory → react(ok:true) → apply(hasSlots/hasReact:true) → slot-registered → render → upload-start → upload-sent → import-result(ok:true, messages:264)`；用户导入真实 ZIP（805 KB / 264 条消息），落盘到 `<DSH_HOME>/chat-mode-bridge/history/sessions/40e3ec95-....jsonl`（1.14 MB）且 `active.json` 指向它。v0.1.14 按用户裁定补**导入成功后预填引导语**：用槽的官方 `inputActions.captureInsertion()` + `insertText('继续', span)` 往输入框插一句可撤销的短文本，按钮提示改为「已导入 … · 已预填「继续」，发送后下一轮生效」；`insertText` 带 `draftRev` CAS，用户若在导入期间开始打字会自动拒绝，不覆盖草稿，**不调用 `submit()`**（官方 `InputActions` 其实提供了 `submit()`，但用户明确选择只预填不自动发送）。新增 `prefill` 诊断行。行为边界不变：导入的是**回传上下文（记忆）**，不是 DSH 会话消息，界面不会出现历史气泡，也不自动新建/打开会话。
 >
 > 前一版状态（v0.1.13，2026-12-13 00:15）：`npm test` **58/58 通过**。v0.1.13 订正导入按钮的**契约误判**：本插件通过 `package.json` 的 `dsh.client` + `exports["./client"]` 分发，走的是**静态 client 模块**路径（`window.__ModuleLoader__.load({ id, factory(require) })`，官方 fixture `apps/web/tests/fixtures/plugins/fixture-input-extension/client.js` 即 `factory(require)` → `require('react')` → `{ inject: ['slots'], apply(ctx) }`）；`cordis-client-runner/src/client/evaluator.ts` 的闭包沙箱（禁 `require`/`fetch`、React 由闭包注入）只适用于 **agent 现场 define 的动态插件**，与本插件无关。v0.1.11 输在 `inject: []`；v0.1.12 误按动态闭包写成裸 `React`，静态 realm 没有该变量，`apply` 首行抛错被自身 catch 吞掉，图标仍不显示（真机 `service-ready` 已是 0.1.12，说明版本没问题）。v0.1.13 回到官方契约，并新增 **client 侧落盘诊断**：`factory` / `react` / `apply` / `slot-registered` / `slot-error` / `render` / `upload-*` / `import-result` 经 `/webchat/api/client-diag` 写进 `diagnostic.log`（fetch 不可用时退回 iframe 通道），真机一眼能看到断在哪一步。上传仍走隐藏 bridge iframe 代理 `postMessage`，按钮仍在**左下角** `conversation.input.left`（list 槽，专用 id）。v0.1.10 给 `inject` 诊断补 `source` 字段；真机已确认当前走 `disk`（磁盘兜底）。v0.1.9 加 `scripts/import-zip.mjs` 命令行导入。**P1-5 已于 12-12 真机证伪：两轮 `existingSnapshots` 均为 0、`messages-after` 各只有一条 `chat-bridge-history`——重复注入不成立**（此前「待取证」结论已订正，保留下文原文作沿革）。
 >
@@ -82,7 +89,7 @@ chat-mode-bridge/
 
 ```bash
 npm install   # 已装 fflate
-npm test      # 59/59 通过（端到端 + 静态服务 + 桥接行为 + 静态 client 模块契约与诊断 + 导入按钮与预填引导语 + preset 注册/降级 + 安全 + 历史库迁移 + ZIP bomb + P0-2 判定 + P1-4 注入顺序 + 回传来源）
+npm test      # 71/71 通过（端到端 + 静态服务 + 桥接行为 + v0.2.0 工作区隔离命中检索 + 静态 client 模块契约与诊断 + 导入按钮与预填引导语 + preset 注册/降级 + 安全 + 历史库迁移 + ZIP bomb + P0-2 判定 + P1-4 注入顺序 + 回传来源）
 ```
 
 ## 真机取证状态

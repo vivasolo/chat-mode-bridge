@@ -85,6 +85,27 @@ function makeDiag(ctx, enabled, diagFile) {
   }
 }
 
+/**
+ * v0.2.0：取本轮用户输入全文作为检索词。
+ * 只取 DSH 原生用户消息（source.kind==='user' 或无 kind 的 role=user），
+ * 跳过我们注入的快照与其它插件注入，避免用历史当 query 自我放大。
+ */
+function currentUserQuery(messages) {
+  const list = Array.isArray(messages) ? messages : []
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const m = list[i]
+    const kind = m?.source?.kind
+    if (kind && kind !== 'user') continue
+    if (m?.role !== 'user') continue
+    const parts = Array.isArray(m?.content)
+      ? m.content.map((b) => (typeof b?.text === 'string' ? b.text : '')).join('')
+      : (typeof m?.content === 'string' ? m.content : '')
+    const text = String(parts).trim()
+    if (text) return text
+  }
+  return ''
+}
+
 /** 把消息压成可打印的摘要（只看 role / source.kind / 正文前 60 字）。 */
 function summarizeMessages(messages) {
   return (Array.isArray(messages) ? messages : []).map((m) => {
@@ -178,10 +199,26 @@ export function createInjectService(ctx, options, kernel) {
       // P1-4 取证：注入前 decision.messages 的实际顺序（最后一条是否本轮用户输入）。
       diag('messages-before', summarizeMessages(decision.messages))
 
-      const context = await kernel.readContext({
-        strategy: options.bridgeStrategy,
-        limit: options.contextRounds ?? 20,
-      })
+      // v0.2.0 主路径：本轮用户输入作 query，按 cwd 隔离查当前工作区的记忆库。
+      // DSH 官方 plugin-reference 就用 agent.session.header.cwd（源码实读），不是猜字段。
+      const cwd = agent?.session?.header?.cwd ?? null
+      const query = currentUserQuery(decision.messages)
+      let context = null
+      if (typeof kernel.recallContext === 'function' && cwd && query) {
+        try {
+          context = await kernel.recallContext({ cwd, query, limit: options.contextRounds ?? 100 })
+          if (!context) diag('recall-empty', { cwd, queryLength: query.length })
+        } catch (error) {
+          diag('recall-failed', { message: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      // 兜底：记忆库未命中/不可用时，保留旧回传链（ZIP 导入的网页历史仍生效）。
+      if (!context) {
+        context = await kernel.readContext({
+          strategy: options.bridgeStrategy,
+          limit: options.contextRounds ?? 100,
+        })
+      }
       if (!context || !context.text) {
         diag('context-empty', { rounds: context?.rounds ?? 0 })
         return decision
@@ -201,6 +238,8 @@ export function createInjectService(ctx, options, kernel) {
       diag('inject', {
         rounds: context.rounds,
         source: context.source?.from ?? null,
+        workspace: context.source?.workspace ?? null,
+        queryLength: query.length,
         existingSnapshots,
         injectedCount: state.injectedCount,
       })

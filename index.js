@@ -53,6 +53,11 @@ export function apply(ctx, config = {}) {
     diagFile,
     version,
     diagnose: config.diagnose !== false,
+    // v0.2.0 回传配置：本地记忆库命中选轮 + 工作区隔离。
+    contextRounds: Math.max(1, Math.min(Number(config.contextRounds) || 100, 500)),
+    memoryMcpUrl: config.memoryMcpUrl || process.env.CHAT_BRIDGE_MCP_URL || undefined,
+    memoryTimeoutMs: Math.max(100, Number(config.memoryTimeoutMs) || 1500),
+    sourcesPath: config.sourcesPath || process.env.CHAT_BRIDGE_SOURCES || undefined,
   }
 
   // 1) 数据内核常驻：/webchat 前缀下的 HTTP 面（导入器 / 回传 API / 静态前端）。

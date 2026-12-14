@@ -14,7 +14,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readContextSnapshot, toContextText } from '../kernel/reply-adapter.js'
+import { readContextSnapshot, toContextText, isUsableReply } from '../kernel/reply-adapter.js'
+import { recallForWorkspace } from '../kernel/memory-recall.js'
 import { importArchive, checkArchiveFormat } from '../kernel/import-archive.js'
 import {
   saveSession, setActiveSession, readActiveHistory, listSessions, exportActive,
@@ -135,7 +136,7 @@ function serveStatic(req, res, url, method) {
 
 /** 把成对轮次渲染成可注入的快照文本（保留正文、附件名、阅读链接签名）。 */
 export function renderSnapshot(rounds) {
-  const lines = ['<chat-demo-history>', '以下是从网页版导入的历史对话，按原网页版上下文规则回传。']
+  const lines = ['<chat-demo-history>', '以下是本地记忆库命中的历史对话原话，按 chat-demo 上下文规则回传。']
   for (const [user, reply] of rounds) {
     const q = toContextText('user', user)
     const a = toContextText('assistant', reply)
@@ -183,6 +184,49 @@ export function createKernelServer(ctx, options) {
       return { ...base, messages: rounds, text: renderSnapshot(rounds) }
     }
     return { ...base, text: renderSnapshot(rounds) }
+  }
+
+  /**
+   * v0.2.0 回传：按当前工作区 cwd 隔离，用本轮用户输入全文调 mcp-memory 命中轮次。
+   *
+   * 与旧 readContext 的区别：
+   *   - 选轮由 mcp-memory 的关键词命中决定（不新建语义系统，作者裁定）；
+   *   - 只查当前工作区对应的 turns.db，未登记则空（不跨库）；
+   *   - 命中轮次经 chat-demo 的 isUsableReply 过滤后按原话渲染。
+   * 任何失败都返回 null，让 pre-step 放行原消息。
+   *
+   * @param {{cwd:string, query:string, limit?:number}} params
+   */
+  async function recallContext({ cwd, query, limit } = {}) {
+    const cap = Math.max(1, Math.min(Number(limit) || options.contextRounds || 100, 500))
+    const recallOptions = {
+      sourcesPath: options.sourcesPath,
+      url: options.memoryMcpUrl,
+      timeoutMs: options.memoryTimeoutMs,
+      diag: (stage, data) => {
+        if (!options.diagFile) return
+        try {
+          fs.appendFileSync(
+            options.diagFile,
+            `${new Date().toISOString()} recall-diag ${JSON.stringify({ stage, ...data })}\n`,
+            'utf8',
+          )
+        } catch { /* 诊断不阻断主链路 */ }
+      },
+    }
+    const { rounds, source } = await recallForWorkspace({ cwd, query, limit: cap }, recallOptions)
+    if (!source || !Array.isArray(rounds) || rounds.length === 0) return null
+    // chat-demo 规则：只保留「用户 + 可用回答」成对轮次。
+    const usable = rounds.filter(([user, reply]) => user && isUsableReply(reply))
+    if (usable.length === 0) return null
+    const sliced = usable.slice(-cap)
+    return {
+      strategy: 'recall',
+      rounds: sliced.length,
+      source: { kind: 'chat-bridge-history', from: 'memory', workspace: source },
+      text: renderSnapshot(sliced),
+      messages: sliced,
+    }
   }
 
   /** 供诊断：当前回传源与桥状态。 */
@@ -370,6 +414,7 @@ export function createKernelServer(ctx, options) {
   }
 
   handler.readContext = readContext
+  handler.recallContext = recallContext
   handler.stats = stats
   handler.importZip = importZip
   handler.bridgeState = bridgeState
